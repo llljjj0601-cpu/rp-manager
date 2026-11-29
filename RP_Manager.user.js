@@ -16019,9 +16019,7 @@ ${dialogueText}`;
   async function seedRescueCopies(){
     if(rescueRuntime.seeded)return;rescueRuntime.seeded=true;
     try{await rescueSeedDeletionMarkers();const [rooms,libraries]=await Promise.all([getAllRooms(),getAllCharacterLibraries()]);rescueRuntime.queue=rescueRuntime.queue.catch(()=>{}).then(async()=>{for(const [kind,values] of [['room',rooms],['library',libraries]])for(const value of values){const id=String(kind==='room'?value.chatId:value.scopeId);try{await rescueStore(kind,value);rescueRecordError(kind,id,'');}catch(error){rescueRuntime.seeded=false;rescueRecordError(kind,id,String(error.message||error));}await sleep(0);}}).catch(error=>{rescueRuntime.seeded=false;rescueRecordError('seed','all',String(error.message||error));});
-      const index=await rescueListEntries();
-      const missing=index.filter(row=>!row.deletedAt&&(row.kind==='room'?!rooms.some(room=>String(room.chatId)===row.id):!libraries.some(lib=>String(lib.scopeId)===row.id)));
-      if(missing.length)notify(`사이트 저장소에서 찾지 못한 비상 보관본 ${missing.length}개가 있습니다. 자료 관리 → 도구·복사·백업·복원 → 저장소 점검·복구에서 확인하세요.`,'warn',10000);}catch(error){rescueRuntime.seeded=false;rescueRuntime.error=error.message;}
+    }catch(error){rescueRuntime.seeded=false;rescueRuntime.error=error.message;}
   }
   async function rescueMarkDeleted(kind,id,throwOnError=false){
     await flushRescueCopies();let failure=null;
