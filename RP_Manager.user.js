@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽위시 RP Manager
 // @namespace    local.rp.context.manager
-// @version      0.17.97
+// @version      0.17.99
 // @description  장기 RP용 현재상태·날짜로그·연속성 타임라인·캐릭터 설정을 관리하고, 검수형 AI 생성과 필요한 컨텍스트 자동 주입을 지원합니다.
 // @author       User
 // @license      All Rights Reserved
@@ -1034,7 +1034,7 @@ const wrpmFullBackupV2 = (() => {
         const style=document.createElement('style');
         style.textContent=':host{all:initial}section{box-sizing:border-box;width:280px;border:1px solid #d898ba;border-radius:12px;background:#fff4f9;color:#442d3b;padding:12px;font:13px/1.5 system-ui;box-shadow:0 4px 20px #0003}strong,span{display:block}span{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}button{font:inherit;margin-top:8px;padding:5px 9px;border:1px solid #b982a2;border-radius:6px;background:white;color:#442d3b;cursor:pointer}';
         const card=document.createElement('section');
-        card.innerHTML='<strong>WISH 0.17.97 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
+        card.innerHTML='<strong>WISH 0.17.99 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
         card.querySelector('button').onclick=()=>{dismissed=true;host?.remove();host=null;};
         root.append(style,card);document.documentElement.appendChild(host);
         for(const [key,value] of Object.entries({position:'fixed',right:'16px',top:'112px','z-index':'2147483647',display:'block',visibility:'visible',opacity:'1',width:'280px',height:'auto'}))host.style.setProperty(key,value,'important');
@@ -1057,13 +1057,13 @@ const wrpmFullBackupV2 = (() => {
     wishBoot.status('duplicate', '다른 RP Manager 실행이 감지됐습니다. 버전: '+String(window.__WISH_RP_MANAGER_LOADED__.version||'알 수 없음'));
     return;
   }
-  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.17.97', loadedAt: Date.now() };
+  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.17.99', loadedAt: Date.now() };
   // 같은 페이지에 남아 있는 v0.8.10 복사본이 뒤늦게 시작되는 경우도 차단합니다.
   window.__RP_MANAGER_0810_LOADED__ = true;
 
   const APP = {
     name: '🪽위시 RP Manager',
-    version: '0.17.97',
+    version: '0.17.99',
     dbName: 'RPContextManagerDB',
     dbVersion: 2,
     storeName: 'rooms',
@@ -5657,12 +5657,11 @@ USER 캐릭터의 다음 항목은 직접 RP, USER의 명시적 서술 또는 �
   }
 
   function saveAiSummarySettings(settings) {
-    const next = loadAiSummarySettings();
-    Object.assign(next, settings || {});
-    if (settings?.models) next.models = { ...next.models, ...settings.models };
-    if (settings?.targets) next.targets = { ...next.targets, ...settings.targets };
-    if (settings?.featureModels) next.featureModels = { ...next.featureModels, ...settings.featureModels };
-    if (settings?.featureStatus) next.featureStatus = { ...next.featureStatus, ...settings.featureStatus };
+    const current = loadAiSummarySettings();
+    const next = { ...current, ...settings };
+    for (const key of ['models','targets','featureModels','featureStatus']) {
+      next[key] = { ...current[key], ...settings?.[key] };
+    }
     next.provider = AI_SUMMARY_PROVIDERS.includes(next.provider) ? next.provider : 'gemini';
     next.turnCount = Number(next.turnCount) === 0 ? 0 : Math.max(1, Math.min(100, Number(next.turnCount) || 30));
     const serialized=JSON.stringify(next);
@@ -5679,6 +5678,46 @@ USER 캐릭터의 다음 항목은 직접 RP, USER의 명시적 서술 또는 �
     const selected = base.featureModels?.[feature] || { provider:base.provider, model:base.models?.[base.provider] };
     const provider = AI_SUMMARY_PROVIDERS.includes(selected.provider) ? selected.provider : base.provider;
     return { ...base, provider, models:{ ...base.models, [provider]:String(selected.model || base.models?.[provider] || AI_SUMMARY_PROVIDER_DEFAULTS[provider]?.model || '') } };
+  }
+
+  function rpcmAiConnectionStamp(settings) {
+    // The caller already chose the effective lane. Never reselect a model from featureModels.
+    const provider = settings?.provider;
+    const model = typeof provider === 'string' && settings?.models && Object.hasOwn(settings.models,provider)
+      ? settings.models[provider] : null;
+    if (typeof model !== 'string' || !model.trim() || !provider.trim()) return null;
+    const connection = [provider,model.trim()];
+    if (provider === 'openai') {
+      if (typeof settings.openaiBaseUrl !== 'string') return null;
+      connection.push(settings.openaiBaseUrl.trim());
+    }
+    if (provider === 'vertex') {
+      if (typeof settings.vertexLocation !== 'string' || typeof settings.vertexProjectId !== 'string') return null;
+      connection.push(settings.vertexLocation.trim() || 'global',settings.vertexProjectId.trim());
+    }
+    return JSON.stringify(connection);
+  }
+
+  function rpcmAiConnectionMatches(stamp, currentStamp) {
+    if (!currentStamp || typeof stamp !== 'string') return false;
+    if (stamp === currentStamp) return true;
+    // Older saved drafts carry the complete effective settings as a JSON object.
+    if (!stamp.startsWith('{')) return false;
+    try { return rpcmAiConnectionStamp(JSON.parse(stamp)) === currentStamp; }
+    catch (_) { return false; }
+  }
+
+  function aiChangedConnectionFields(before, after) {
+    const keys = ['openaiBaseUrl','vertexLocation','vertexProjectId'];
+    return Object.fromEntries(keys.filter(key => before[key] !== after[key]).map(key => [key,after[key]]));
+  }
+
+  function aiSaveChangedSecrets(original, drafts) {
+    for (const [id, value] of drafts) {
+      if (value !== original.get(id) && String(value || '').trim() && writeAiSecret(id,value)) {
+        original.set(id,value);
+      }
+    }
   }
 
   function aiFeatureStatusLabel(feature) {
@@ -5705,13 +5744,14 @@ USER 캐릭터의 다음 항목은 직접 RP, USER의 명시적 서술 또는 �
   }
 
   function setAiFeatureStatus(feature, stateName, provider, model, message = '', detail = '', extra = {}) {
-    const settings = aiFeatureSettings(loadAiSummarySettings(), 'summary');
-    settings.featureStatus = {
-      ...(settings.featureStatus || {}),
-      [feature]:{ ...(settings.featureStatus?.[feature]?.lastRun ? { lastRun:settings.featureStatus[feature].lastRun } : {}), state:stateName, provider:String(provider || ''), model:String(model || ''), message:String(message || ''), detail:String(detail || ''), checkedAt:nowIso(), ...(extra && typeof extra === 'object' ? extra : {}) },
+    const lastRun = loadAiSummarySettings().featureStatus?.[feature]?.lastRun;
+    const record = {
+      ...(lastRun ? {lastRun} : {}), state:stateName, provider:String(provider || ''),
+      model:String(model || ''), message:String(message || ''), detail:String(detail || ''),
+      checkedAt:nowIso(), ...(extra && typeof extra === 'object' ? extra : {}),
     };
-    saveAiSummarySettings(settings);
-    return settings.featureStatus[feature];
+    saveAiSummarySettings({featureStatus:{[feature]:record}});
+    return record;
   }
 
   function loadAiSummaryUsage() {
@@ -7203,6 +7243,9 @@ try {
   function rpcmErrorAdvice(error) {
     const raw=String(error?.message||error||'알 수 없는 오류');
     const lower=raw.toLowerCase();
+    const crackStatus=error?.code==='CRACK_HTTP' ? Number(error.diagnostic?.httpStatus) : 0;
+    if (crackStatus===404 || crackStatus===410)
+      return {kind:'크랙 채팅·자료 조회 오류',steps:'크랙에서 현재 채팅이나 대상 자료를 찾지 못했습니다. 방을 새로고침하고 최근 답변이 보이는지 확인한 뒤 다시 시도해 주세요.'};
     if (/permission denied to access property ["'“”]then["'“”]/.test(lower))
       return {kind:'브라우저·확장 스크립트 호환',steps:'파이어폭스(Firefox)의 페이지와 확장 스크립트 사이에서 발생한 호환 오류입니다. RP Manager를 최신 버전으로 설치한 뒤 크랙 페이지를 새로고침해 주세요. 기존 자료를 초기화하거나 삭제하지 마세요.'};
     if (/app.?check|firebaseappcheck|attestation|recaptcha enterprise/.test(lower))
@@ -10548,7 +10591,6 @@ ${dialogueText}`;
       if (event.target.id === 'rpcm-knowledge-enabled') {
         setPersonInjectionEnabled(room,'knowledge',event.target.checked);
         // 사용자가 명시적으로 주입을 켤 때 간편 주입 관리의 일시 제외도 해제합니다.
-        if (room.knowledgeInjectionEnabled && room.pending) room.pending.quickRemovedItems = quickRemovedPendingItems(room.pending).filter(item => !isKnowledgePendingItem(item));
         void persist().then(() => renderModalIfOpen());
       } else if (event.target.matches('[data-field]')) {
         editCard(event.target, true);
@@ -10801,9 +10843,9 @@ ${dialogueText}`;
     const empty=text=>`<p class="rpcm-person-reader-empty">${text}</p>`;
     const body=pane==='knowledge'?`<div class="rpcm-person-reader-caption"><span>기록 있는 정보 ${knownFacts.length} · 전체 정보 ${facts.length}</span><small>이 인물의 카드가 없으면 확인 안 됨으로 표시합니다.</small></div>${facts.map(factHtml).join('')||empty('저장된 인지 정보가 없습니다.')}`:pane==='speech'?speaking.map((target,index)=>partnerHtml(target,index,'speech')).join('')||empty('저장된 호칭·말투가 없습니다.'):pane==='review'?reviewHtml||empty('이전에 종료한 기록이 없습니다.'):relational.map((target,index)=>partnerHtml(target,index,'relationship')).join('')||empty('저장된 관계 정보가 없습니다. 호칭 탭에서 서로 쓰는 호칭·말투를 확인할 수 있습니다.');
     host.dataset.pane=pane;host.dataset.personName=selected;
-    host.innerHTML=`<section class="rpcm-person-reader" data-person-name="${escapeValue(selected)}"><header class="rpcm-person-reader-head"><span class="rpcm-person-reader-avatar">${escapeValue(Array.from(selected)[0]||'?')}</span><div class="rpcm-person-reader-head-copy"><h3>${escapeValue(selected)}</h3><p>${escapeValue(actor.aliases.join(' · '))}${actor.aliases.length?' · ':''}관계 ${relational.length} · 인지 ${knownFacts.length}</p></div><div class="rpcm-person-reader-head-actions">${active?'<span class="rpcm-person-reader-status" data-status="aware">지금 주입</span>':''}<details class="rpcm-person-reader-settings"><summary>주입 설정</summary><div><label><input id="rpcm-person-bundle-enabled" type="checkbox" ${personInjectionEnabled(room,pane==='review'?'knowledge':pane)?'checked':''}> ${{knowledge:'인지 카드 주입',speech:'호칭·말투 주입',relationship:'관계·감정선 주입',review:'인지 카드 주입'}[pane]}</label></div></details></div></header>${personReaderTabs(pane,archived.length)}<div class="rpcm-person-reader-body" role="tabpanel" aria-label="${{relationship:'관계',knowledge:'인지',speech:'호칭·말투',review:'이전 검토'}[pane]}">${body}</div></section>`;
+    host.innerHTML=`<section class="rpcm-person-reader" data-person-name="${escapeValue(selected)}"><header class="rpcm-person-reader-head"><span class="rpcm-person-reader-avatar">${escapeValue(Array.from(selected)[0]||'?')}</span><div class="rpcm-person-reader-head-copy"><h3>${escapeValue(selected)}</h3><p>${escapeValue(actor.aliases.join(' · '))}${actor.aliases.length?' · ':''}관계 ${relational.length} · 인지 ${knownFacts.length}</p></div><div class="rpcm-person-reader-head-actions">${active?'<span class="rpcm-person-reader-status" data-status="aware">지금 주입</span>':''}<details class="rpcm-person-reader-settings"><summary>주입 설정 · 방 공통</summary><div><label><input id="rpcm-person-bundle-enabled" type="checkbox" ${personInjectionEnabled(room,pane==='review'?'knowledge':pane)?'checked':''}> ${{knowledge:'인지 카드 주입',speech:'호칭·말투 주입',relationship:'관계·감정선 주입',review:'인지 카드 주입'}[pane]}</label></div></details></div></header>${personReaderTabs(pane,archived.length)}<div class="rpcm-person-reader-body" role="tabpanel" aria-label="${{relationship:'관계',knowledge:'인지',speech:'호칭·말투',review:'이전 검토'}[pane]}">${body}</div></section>`;
     const bundleInput=host.querySelector('#rpcm-person-bundle-enabled');
-    if(bundleInput)bundleInput.onchange=async event=>{const enabled=event.target.checked;setPersonInjectionEnabled(room,pane==='review'?'knowledge':pane,enabled);if(enabled&&room.pending)room.pending.quickRemovedItems=quickRemovedPendingItems(room.pending).filter(item=>!isKnowledgePendingItem(item));try{await saveRoom(room);await rebuildPendingKnowledgeItem(room);renderPersonCoreUi(room,overlay);}catch(error){notify('인물 세트 주입 갱신 실패: '+error.message,'error');}};
+    if(bundleInput)bundleInput.onchange=async event=>{const enabled=event.target.checked;setPersonInjectionEnabled(room,pane==='review'?'knowledge':pane,enabled);try{await saveRoom(room);await rebuildPendingKnowledgeItem(room);renderPersonCoreUi(room,overlay);}catch(error){notify('인물 세트 주입 갱신 실패: '+error.message,'error');}};
     host.onclick=event=>{
       const pin=event.target.closest('[data-person-pin]');if(pin){event.preventDefault();void personTogglePin(room,overlay,pin.dataset.personPin);return;}
       const edit=event.target.closest('[data-profile-edit]');if(edit){openPersonCoreCardEditor(room,overlay,edit.dataset.profileEdit,edit.dataset.profileId);return;}
@@ -10927,7 +10969,6 @@ ${dialogueText}`;
       if (action === 'toggleInjection') {
         const kind=arg==='person'?'speech':arg,enabled=!personInjectionEnabled(room,kind);
         setPersonInjectionEnabled(room,kind,enabled);
-        if (enabled && room.pending) room.pending.quickRemovedItems = quickRemovedPendingItems(room.pending).filter(item => !isKnowledgePendingItem(item));
         try { await saveRoom(room); await rebuildPendingKnowledgeItem(room); renderPersonCoreUi(room,overlay); }
         catch (error) { notify(`인물정보 주입 갱신 실패: ${error.message}`,'error',6000); }
         return;
@@ -11199,7 +11240,6 @@ ${dialogueText}`;
       }
       parent.querySelector('.rpcm-person-injection').onchange = async event => {
         setPersonInjectionEnabled(room,type,event.target.checked);
-        if (room.personStateInjectionEnabled && room.pending) room.pending.quickRemovedItems = quickRemovedPendingItems(room.pending).filter(item => !isKnowledgePendingItem(item));
         await saveRoom(room);
         try { await rebuildPendingKnowledgeItem(room); } catch (error) { notify(`인물정보 주입 갱신 실패: ${error.message}`, 'error', 5400); }
         renderModalIfOpen();
@@ -17430,14 +17470,14 @@ ${dialogueText}`;
         if (project) apiSettings.vertexProjectId = String(project.value || '').trim();
         if (persist) {
           const shared = loadAiSummarySettings();
-          shared.provider = apiSettings.provider;
-          shared.models = { ...shared.models, ...apiSettings.models };
-          shared.openaiBaseUrl = apiSettings.openaiBaseUrl;
-          shared.vertexLocation = apiSettings.vertexLocation;
-          shared.vertexProjectId = apiSettings.vertexProjectId;
-          shared.featureModels = { ...(shared.featureModels || {}), timeline:{ provider:apiSettings.provider, model:String(apiSettings.models?.[apiSettings.provider] || '') } };
-          saveAiSummarySettings(shared);
-          apiSettings = aiFeatureSettings(loadAiSummarySettings(), 'timeline');
+          const current = aiFeatureSettings(shared,'timeline');
+          const model = String(apiSettings.models?.[provider] || '');
+          const fields = aiChangedConnectionFields(current,apiSettings);
+          if (!url) delete fields.openaiBaseUrl;
+          if (!location) delete fields.vertexLocation;
+          if (!project) delete fields.vertexProjectId;
+          if (providerEl || modelEl) fields.featureModels = {timeline:{provider,model}};
+          apiSettings = aiFeatureSettings(Object.keys(fields).length ? saveAiSummarySettings(fields) : shared,'timeline');
           // 인증정보는 메인 API 설정만 소유합니다.
           // 타임라인 창에는 더 이상 인증 입력칸이 없으므로, 여기서 처음 열 때
           // 캐시한 draftSecrets를 다시 저장하면 최신 인증정보를 빈 값/옛 값으로
@@ -20569,7 +20609,7 @@ ${dialogueText}`;
     backdrop.querySelector('.rpcm-quick-shade').onclick = () => closeQuickInjectionPanel();
     backdrop.querySelector('.rpcm-quick-close').onclick = () => closeQuickInjectionPanel();
     backdrop.querySelector('.rpcm-quick-done').onclick = () => closeQuickInjectionPanel();
-    if (backdrop.querySelector('.rpcm-quick-arm')) backdrop.querySelector('.rpcm-quick-arm').onclick = async event => { event.currentTarget.disabled = true; try { await armInjection(room); renderQuickInjectionPanel(); updateFab(); } catch (error) { notify(`주입 시작 실패: ${error.message}`, 'error'); event.currentTarget.disabled = false; } };
+    if (backdrop.querySelector('.rpcm-quick-arm')) backdrop.querySelector('.rpcm-quick-arm').onclick = async event => { const button = event.currentTarget; button.disabled = true; try { await armInjection(room); renderQuickInjectionPanel(); updateFab(); } catch (error) { notify(`주입 시작 실패: ${rpcmActionableError(error)}`, 'error'); button.disabled = false; } };
     if (backdrop.querySelector('.rpcm-quick-disarm')) backdrop.querySelector('.rpcm-quick-disarm').onclick = async event => {
       event.currentTarget.disabled = true;
       clearTimeout(state.quickApplyTimer); state.quickApplyTimer = null; state.quickDesired.clear();
@@ -22506,13 +22546,24 @@ ${dialogueText}`;
       if (!mount) document.querySelector('#rpcm-api-settings-backdrop')?.remove();
       let settings = loadAiSummarySettings();
       let provider = settings.provider;
+      const features = ['summary','timeline','context','itemFolder','utility'];
+      const modelDrafts = new Map();
+      const useCommonRoute = new Set();
+      let endpointDraft = {...settings};
+      let savedContextEnabled = !!room.aiContextLogRerankEnabled;
+      let contextEnabled = savedContextEnabled;
+      const initialModel = (id, feature) => {
+        const route = settings.featureModels?.[feature];
+        return String(route?.provider===id && route.model || settings.models?.[id] || AI_SUMMARY_PROVIDER_DEFAULTS[id]?.model || '');
+      };
       let semanticKeyDraft=readSemanticApiKey(),semanticResult=null,semanticBusy=false,apiTestBusy=false;
       const rememberSemantic=()=>{const input=backdrop.querySelector('#rpcm-api-semantic-key');if(input)semanticKeyDraft=input.value.trim();};
       const semanticFeedback=(kind,message)=>{
         const node=backdrop.querySelector('#rpcm-api-semantic-status');if(!node)return;
         node.dataset.state=kind;node.textContent=message;
       };
-      const draftSecrets = new Map(AI_SUMMARY_PROVIDERS.map(id => [id, readAiSecret(id)]));
+      const initialSecrets = new Map(AI_SUMMARY_PROVIDERS.map(id => [id, readAiSecret(id)]));
+      const draftSecrets = new Map(initialSecrets);
       const backdrop = mount || document.createElement('div');
       if (!mount) { backdrop.id = 'rpcm-api-settings-backdrop'; backdrop.className = 'rpcm-unified-api-backdrop'; document.body.appendChild(backdrop); }
       else mount.hidden=false;
@@ -22528,52 +22579,74 @@ ${dialogueText}`;
         const formProvider = provider;
         const secretEl = backdrop.querySelector('#rpcm-api-secret');
         if (secretEl) draftSecrets.set(formProvider, secretEl.value);
-        const featureModels = { ...(settings.featureModels || {}) };
-        for (const feature of ['summary','timeline','context','itemFolder','utility']) {
-          const control=backdrop.querySelector(`[data-api-feature-model="${feature}"]`);if(!control)continue;
-          const model = String(control.value || settings.models?.[formProvider] || AI_SUMMARY_PROVIDER_DEFAULTS[formProvider]?.model || '');
-          featureModels[feature] = { provider:formProvider, model };
+        const draft = {};
+        for (const feature of features) {
+          const control = backdrop.querySelector(`[data-api-feature-model="${feature}"]`);
+          if (control) draft[feature] = String(control.value || initialModel(formProvider,feature)).trim();
         }
-        settings.featureModels = featureModels;
-        settings.models = { ...settings.models, [formProvider]:featureModels.summary?.model || settings.models?.[formProvider] || '' };
+        modelDrafts.set(formProvider,draft);
         const url = backdrop.querySelector('#rpcm-api-openai-url');
         const location = backdrop.querySelector('#rpcm-api-vertex-location');
         const project = backdrop.querySelector('#rpcm-api-vertex-project');
-        if (url) settings.openaiBaseUrl = String(url.value || '').trim();
-        if (location) settings.vertexLocation = String(location.value || 'global').trim() || 'global';
-        if (project) settings.vertexProjectId = String(project.value || '').trim();
+        if (url) endpointDraft.openaiBaseUrl = String(url.value || '').trim();
+        if (location) endpointDraft.vertexLocation = String(location.value || 'global').trim() || 'global';
+        if (project) endpointDraft.vertexProjectId = String(project.value || '').trim();
         const contextToggle = backdrop.querySelector('#rpcm-api-context-enabled');
-        if (contextToggle) room.aiContextLogRerankEnabled = contextToggle.checked;
+        if (contextToggle) contextEnabled = contextToggle.checked;
         provider = AI_SUMMARY_PROVIDERS.includes(providerEl?.value) ? providerEl.value : formProvider;
-        settings.provider = provider;
       };
       const persist = async () => {
         rememberForm();
-        settings = saveAiSummarySettings(settings);
-        // 빈 draft 값 때문에 이미 저장된 인증정보가 삭제되지 않도록 보호합니다.
-        // 인증정보 삭제는 별도 UI가 생기기 전까지 자동으로 수행하지 않습니다.
-        for (const [id, value] of draftSecrets) {
-          if (String(value || '').trim()) writeAiSecret(id, value);
+        const patch = aiChangedConnectionFields(settings,endpointDraft);
+        const switching = provider !== settings.provider;
+        if (switching) patch.provider = provider;
+        const featureModels = {}, modelChanges = {};
+        const activeDraft = modelDrafts.get(provider) || {};
+        for (const feature of features) {
+          const model = activeDraft[feature] || initialModel(provider,feature);
+          if (switching || useCommonRoute.has(feature) || model !== initialModel(provider,feature)) featureModels[feature] = {provider,model};
         }
-        await saveRoom(room);
+        for (const [id, draft] of modelDrafts) {
+          if (draft.summary && draft.summary !== initialModel(id,'summary')) modelChanges[id] = draft.summary;
+        }
+        if (featureModels.summary) modelChanges[provider] = featureModels.summary.model;
+        if (Object.keys(featureModels).length) patch.featureModels = featureModels;
+        if (Object.keys(modelChanges).length) patch.models = modelChanges;
+        settings = Object.keys(patch).length ? saveAiSummarySettings(patch) : loadAiSummarySettings();
+        provider = settings.provider;
+        endpointDraft = {...settings};
+        modelDrafts.clear();
+        useCommonRoute.clear();
+        aiSaveChangedSecrets(initialSecrets,draftSecrets);
+        if (contextEnabled !== savedContextEnabled) {
+          const previous = room.aiContextLogRerankEnabled;
+          const desired = contextEnabled;
+          room.aiContextLogRerankEnabled = desired;
+          try { await saveRoom(room); }
+          catch (error) {
+            if (room.aiContextLogRerankEnabled===desired) room.aiContextLogRerankEnabled = previous;
+            throw error;
+          }
+          contextEnabled = savedContextEnabled = !!room.aiContextLogRerankEnabled;
+        }
       };
       const render = () => {
         const models = AI_SUMMARY_PROVIDER_MODELS[provider] || [];
         const modelOptions = selected => {
-          const fallback = AI_SUMMARY_PROVIDER_DEFAULTS[provider]?.model || models[0]?.value || '';
-          const safeSelected = models.some(item => item.value === selected) ? selected : fallback;
-          return models.map(item => `<option value="${esc(item.value)}" ${item.value === safeSelected ? 'selected' : ''}>${esc(item.label)}</option>`).join('');
+          const options = selected && !models.some(item=>item.value===selected) ? [{value:selected,label:selected},...models] : models;
+          return options.map(item => `<option value="${esc(item.value)}" ${item.value === selected ? 'selected' : ''}>${esc(item.label)}</option>`).join('');
         };
         const featureRow = (feature, description) => {
-          const featureSetting = settings.featureModels?.[feature];
-          const selected = featureSetting?.provider === provider
-            ? String(featureSetting.model || '')
-            : String(settings.models?.[provider] || AI_SUMMARY_PROVIDER_DEFAULTS[provider]?.model || models[0]?.value || '');
+          const selected = modelDrafts.get(provider)?.[feature] || initialModel(provider,feature);
           const status = settings.featureStatus?.[feature];
           const modelControl = provider === 'openai'
             ? `<input data-api-feature-model="${feature}" list="rpcm-openai-model-list" value="${esc(selected)}" placeholder="모델 ID 직접 입력">`
             : `<select data-api-feature-model="${feature}">${modelOptions(selected)}</select>`;
-          return `<div class="rpcm-api-feature-row"><div><strong>${esc(aiFeatureStatusLabel(feature))}</strong><small>${esc(description)}</small></div>${modelControl}<div class="rpcm-api-feature-status">${statusText(feature === 'context' && !room.aiContextLogRerankEnabled ? { state:'off' } : status)}</div></div>`;
+          const savedRoute = settings.featureModels?.[feature];
+          const separate = provider === settings.provider && savedRoute?.provider && savedRoute.provider !== provider;
+          const routeNote = separate ? `<small>현재 연결 · ${esc(AI_SUMMARY_PROVIDER_DEFAULTS[savedRoute.provider]?.label || savedRoute.provider)} / ${esc(savedRoute.model)}</small>` : '';
+          const useCommon = separate ? `<button type="button" class="rpcm-ai-btn" data-api-use-common="${feature}" ${useCommonRoute.has(feature) ? 'disabled' : ''}>${useCommonRoute.has(feature) ? '저장 시 공통 연결 사용' : '공통 연결 사용'}</button>` : '';
+          return `<div class="rpcm-api-feature-row"><div><strong>${esc(aiFeatureStatusLabel(feature))}</strong><small>${esc(description)}</small>${routeNote}</div>${separate ? `<div>${modelControl}${useCommon}</div>` : modelControl}<div class="rpcm-api-feature-status">${statusText(feature === 'context' && !contextEnabled ? { state:'off' } : status)}</div></div>`;
         };
         const refiner=responseRefinerConnectionInfo();
         const refinerStatus=settings.featureStatus?.responseRefiner;
@@ -22591,16 +22664,23 @@ ${dialogueText}`;
         const secretInput = provider === 'firebase' || provider === 'vertex'
           ? `<textarea id="rpcm-api-secret" spellcheck="false" placeholder="${esc(secretLabel)}">${esc(draftSecrets.get(provider) || '')}</textarea>`
           : `<input id="rpcm-api-secret" type="password" autocomplete="new-password" value="${esc(draftSecrets.get(provider) || '')}" placeholder="${esc(secretLabel)}">`;
-        backdrop.innerHTML = `<div class="rpcm-ai-dialog rpcm-unified-api-dialog"><div class="rpcm-ai-head"><div><h2>⚙ API 설정</h2><p>기능별 AI 연결과 응답교정의 실제 모델·상태를 확인합니다.</p></div><div class="rpcm-ai-spacer"></div><button type="button" class="rpcm-ai-close" data-api-act="close" aria-label="닫기" data-rpcm-close="icon">✕</button></div><div class="rpcm-ai-body"><section class="rpcm-ai-card"><h3>공통 연결</h3><div class="rpcm-ai-grid"><label class="rpcm-ai-field"><span>연결 방식</span><select id="rpcm-api-provider">${providerOptions}</select></label>${provider === 'openai' ? `<label class="rpcm-ai-field"><span>OpenAI / 호환 API 주소</span><input id="rpcm-api-openai-url" value="${esc(settings.openaiBaseUrl || '')}" placeholder="https://api.openai.com/v1"></label>` : ''}${provider === 'vertex' ? `<label class="rpcm-ai-field"><span>Vertex 위치</span><input id="rpcm-api-vertex-location" value="${esc(settings.vertexLocation || 'global')}"></label><label class="rpcm-ai-field"><span>프로젝트 ID</span><input id="rpcm-api-vertex-project" value="${esc(settings.vertexProjectId || '')}"></label>` : ''}<label class="rpcm-ai-field rpcm-ai-secret" style="grid-column:1/-1"><span>${secretLabel}</span>${secretInput}</label></div>${provider==='firebase'?wishAppCheckControlsHtml():''}<p class="rpcm-ai-help">인증 정보는 이 브라우저에만 저장되며 전체 백업에는 포함되지 않습니다.</p><div class="rpcm-api-common-actions"><button type="button" class="rpcm-ai-btn" data-api-act="test">공용 AI 연결 테스트</button><button type="button" class="rpcm-ai-btn primary" data-api-act="save">공용 설정 저장</button></div><p class="rpcm-ai-help">요약·장기기억·응답교정은 공용 연결을 사용합니다. 아래 의미검색 연결은 검색만 별도로 설정합니다.</p><div class="rpcm-ai-status" data-api-common-status aria-live="polite"></div></section>${semanticCard}<section class="rpcm-ai-card"><h3>기능별 모델과 상태</h3><div class="rpcm-api-feature-list">${featureRow('summary','날짜요약·현재상태 생성')}${featureRow('timeline','전체 타임라인 초안 생성')}${featureRow('context','관련 날짜로그 후보 검토')}${featureRow('itemFolder','중요 물품 폴더 제안')}${featureRow('utility','검색·검수·제안 기능 공통')}${refinerRow}</div>${openAiModelList}${openAiModelHelp}<label class="rpcm-api-context-toggle"><span><strong>AI 맥락 검토 사용</strong><small>실패하면 기본 키워드 방식으로 자동 대체합니다.</small></span><input id="rpcm-api-context-enabled" type="checkbox" ${room.aiContextLogRerankEnabled ? 'checked' : ''}></label></section>${renderRoomAiUsageHtml(room)}<div class="rpcm-ai-status" id="rpcm-api-settings-status"></div></div><div class="rpcm-ai-foot"><button type="button" class="rpcm-ai-btn" data-api-act="test">공용 AI 연결 테스트</button><button type="button" class="rpcm-ai-btn" data-api-act="close">취소</button><button type="button" class="rpcm-ai-btn primary" data-api-act="save">공용 설정 저장</button></div></div>`;
+        backdrop.innerHTML = `<div class="rpcm-ai-dialog rpcm-unified-api-dialog"><div class="rpcm-ai-head"><div><h2>⚙ API 설정</h2><p>기능별 AI 연결과 응답교정의 실제 모델·상태를 확인합니다.</p></div><div class="rpcm-ai-spacer"></div><button type="button" class="rpcm-ai-close" data-api-act="close" aria-label="닫기" data-rpcm-close="icon">✕</button></div><div class="rpcm-ai-body"><section class="rpcm-ai-card"><h3>공통 연결</h3><div class="rpcm-ai-grid"><label class="rpcm-ai-field"><span>연결 방식</span><select id="rpcm-api-provider">${providerOptions}</select></label>${provider === 'openai' ? `<label class="rpcm-ai-field"><span>OpenAI / 호환 API 주소</span><input id="rpcm-api-openai-url" value="${esc(endpointDraft.openaiBaseUrl || '')}" placeholder="https://api.openai.com/v1"></label>` : ''}${provider === 'vertex' ? `<label class="rpcm-ai-field"><span>Vertex 위치</span><input id="rpcm-api-vertex-location" value="${esc(endpointDraft.vertexLocation || 'global')}"></label><label class="rpcm-ai-field"><span>프로젝트 ID</span><input id="rpcm-api-vertex-project" value="${esc(endpointDraft.vertexProjectId || '')}"></label>` : ''}<label class="rpcm-ai-field rpcm-ai-secret" style="grid-column:1/-1"><span>${secretLabel}</span>${secretInput}</label></div>${provider==='firebase'?wishAppCheckControlsHtml():''}<p class="rpcm-ai-help">인증 정보는 이 브라우저에만 저장되며 전체 백업에는 포함되지 않습니다.</p><div class="rpcm-api-common-actions"><button type="button" class="rpcm-ai-btn" data-api-act="test">공용 AI 연결 테스트</button><button type="button" class="rpcm-ai-btn primary" data-api-act="save">공용 설정 저장</button></div><p class="rpcm-ai-help">요약·장기기억·응답교정은 공용 연결을 사용합니다. 아래 의미검색 연결은 검색만 별도로 설정합니다.</p><div class="rpcm-ai-status" data-api-common-status aria-live="polite"></div></section>${semanticCard}<section class="rpcm-ai-card"><h3>기능별 모델과 상태</h3><div class="rpcm-api-feature-list">${featureRow('summary','날짜요약·현재상태 생성')}${featureRow('timeline','전체 타임라인 초안 생성')}${featureRow('context','관련 날짜로그 후보 검토')}${featureRow('itemFolder','중요 물품 폴더 제안')}${featureRow('utility','검색·검수·제안 기능 공통')}${refinerRow}</div>${openAiModelList}${openAiModelHelp}<label class="rpcm-api-context-toggle"><span><strong>AI 맥락 검토 사용</strong><small>실패하면 기본 키워드 방식으로 자동 대체합니다.</small></span><input id="rpcm-api-context-enabled" type="checkbox" ${contextEnabled ? 'checked' : ''}></label></section>${renderRoomAiUsageHtml(room)}<div class="rpcm-ai-status" id="rpcm-api-settings-status"></div></div><div class="rpcm-ai-foot"><button type="button" class="rpcm-ai-btn" data-api-act="test">공용 AI 연결 테스트</button><button type="button" class="rpcm-ai-btn" data-api-act="close">취소</button><button type="button" class="rpcm-ai-btn primary" data-api-act="save">공용 설정 저장</button></div></div>`;
         backdrop.querySelector('#rpcm-api-semantic-key').oninput=()=>{rememberSemantic();semanticResult=null;semanticFeedback('idle','키를 변경했습니다. 저장하거나 연결을 확인해 주세요.');};
         if(semanticBusy)semanticFeedback('idle','의미검색 연결을 확인하는 중…');
         else if(semanticResult&&semanticResult.key===semanticKeyDraft)semanticFeedback(semanticResult.kind,semanticResult.message);
         else semanticFeedback('idle',semanticKeyDraft?'Gemini 임베딩 · gemini-embedding-001 · 연결 확인 전':'검색용 키를 입력해 주세요. 키가 없으면 로컬 검색을 사용합니다.');
-        backdrop.querySelector('#rpcm-api-provider').onchange = event => { rememberForm(); provider = event.target.value; settings.provider = provider; render(); };
+        backdrop.querySelector('#rpcm-api-provider').onchange = event => { rememberForm(); provider = event.target.value; render(); };
       };
       const finish = value => { if(mount){mount.replaceChildren();mount.hidden=true;}else backdrop.remove(); resolve(value); };
       backdrop.addEventListener('click', async event => {
         if (event.target === backdrop) { finish(false); return; }
+        const commonFeature = event.target.closest('[data-api-use-common]')?.dataset.apiUseCommon;
+        if (features.includes(commonFeature)) {
+          rememberForm();
+          useCommonRoute.add(commonFeature);
+          render();
+          return;
+        }
         const action = event.target.closest('[data-api-act]')?.dataset.apiAct;
         if (!action) return;
         if (action === 'close') { finish(false); return; }
@@ -22668,8 +22748,11 @@ ${dialogueText}`;
 
   function openAiSummaryDialog(room) {
     document.querySelector('#rpcm-ai-backdrop')?.remove();
-    const settings = loadAiSummarySettings();
-    const draftSecrets = new Map(AI_SUMMARY_PROVIDERS.map(id => [id, readAiSecret(id)]));
+    const settings = aiFeatureSettings(loadAiSummarySettings(),'summary');
+    const initialSecrets = new Map(AI_SUMMARY_PROVIDERS.map(id => [id, readAiSecret(id)]));
+    const draftSecrets = new Map(initialSecrets);
+    let connectionFieldsBefore = {...settings};
+    let visibleRouteBefore = null;
     let currentProvider = settings.provider;
     const savedDraft = room.aiSummaryDraft && typeof room.aiSummaryDraft === 'object' ? room.aiSummaryDraft : null;
     let generatedDraft = savedDraft && (String(savedDraft.logSummary || '') || String(savedDraft.currentState || '')) ? {
@@ -23162,15 +23245,20 @@ ${dialogueText}`;
       turnCountEl.value = String(settings.turnCount);
       settings.preferUnprocessed = $('#rpcm-ai-new-only').checked;
       settings.targets = { logSummary:$('#rpcm-ai-target-log').checked, currentState:$('#rpcm-ai-target-state').checked };
-      if (persist) {
-        settings.featureModels = { ...(loadAiSummarySettings().featureModels || {}), summary:{ provider:settings.provider, model:String(settings.models?.[settings.provider] || '') } };
-        saveAiSummarySettings(settings);
-        // AI 요약 창도 빈 캐시값으로 기존 인증정보를 지우지 않습니다.
-        for (const [id, value] of draftSecrets) {
-          if (String(value || '').trim()) writeAiSecret(id, value);
-        }
+      if (!persist) return settings;
+      const route = {provider:settings.provider,model:settings.models[settings.provider]};
+      const patch = {
+        ...aiChangedConnectionFields(connectionFieldsBefore,settings),
+        turnCount:settings.turnCount,preferUnprocessed:settings.preferUnprocessed,targets:settings.targets,
+      };
+      if (!visibleRouteBefore || route.provider!==visibleRouteBefore.provider || route.model!==visibleRouteBefore.model) {
+        patch.featureModels = {summary:route};
       }
-      return settings;
+      const saved = aiFeatureSettings(saveAiSummarySettings(patch),'summary');
+      connectionFieldsBefore = {...settings};
+      visibleRouteBefore = route;
+      aiSaveChangedSecrets(initialSecrets,draftSecrets);
+      return saved;
     };
     const renderCallNote = next => {
       const calls = Number(!!next.targets?.logSummary) + Number(!!next.targets?.currentState);
@@ -23447,7 +23535,7 @@ ${dialogueText}`;
         setTurnCount(0);
         settings.turnCount = 0;
         settings.targets = { logSummary:!!$('#rpcm-ai-target-log').checked, currentState:!!$('#rpcm-ai-target-state').checked };
-        saveAiSummarySettings(settings);
+        saveAiSummarySettings({turnCount:settings.turnCount,preferUnprocessed:settings.preferUnprocessed,targets:settings.targets});
         inputPreviewTurns = null;
         inputPreviewExhausted = false;
         refreshResumeInfo();
@@ -23477,7 +23565,7 @@ ${dialogueText}`;
         const next = collectSettings(true);
         if (!confirm('연결 테스트도 짧은 API 호출 1회를 사용합니다. 계속할까요?')) return;
         setBusy(true, 'API 연결을 확인하는 중…');
-        const result = await callAiSummaryProvider(next.provider, next, draftSecrets.get(next.provider) || '', '요청에 한 단어로만 답하세요.', '연결됨이라고 답하세요.', 64, () => {}, { feature:'summary', room, test:true });
+        const result = await callAiSummaryProvider(next.provider, next, readAiSecret(next.provider), '요청에 한 단어로만 답하세요.', '연결됨이라고 답하세요.', 64, () => {}, { feature:'summary', room, test:true });
         updateUsage();
         setBusy(false, `연결 성공 · ${result.model} · 이번 호출 예상 ${formatAiCostUsd(result.estimatedCostUsd)}`, 'success');
         updateConnectionSummary();
@@ -23497,7 +23585,7 @@ ${dialogueText}`;
         if (currentInputPlan?.risk?.level === 'blocked') throw new Error('가져올 내용이 안전 한도를 넘었습니다. 화면의 권장 최대 턴 이하로 줄여 주세요.');
         setBusy(true, '요약 준비 중…');
         const generationRoom = await aiRoomWithPendingDraft(room, previousDraft);
-        const freshDraft = await generateAiSummaryDraft(generationRoom, next, draftSecrets.get(next.provider) || '', message => setBusy(true, message));
+        const freshDraft = await generateAiSummaryDraft(generationRoom, next, readAiSecret(next.provider), message => setBusy(true, message));
         setAiFeatureStatus('summary', 'ok', next.provider, freshDraft.model || next.models?.[next.provider] || '', '최근 생성 정상');
         const freshLogHeadings = parseDatedLogBlocks(freshDraft.logSummary).map(block => block.heading).filter(Boolean);
         const previousTargets = previousDraft?.savedTargets || {
@@ -23551,7 +23639,7 @@ ${dialogueText}`;
         settings.turnCount = 0;
         settings.preferUnprocessed = true;
         $('#rpcm-ai-new-only').checked = true;
-        saveAiSummarySettings(settings);
+        saveAiSummarySettings({turnCount:settings.turnCount,preferUnprocessed:settings.preferUnprocessed});
         await persistGeneratedDraft();
         inputPreviewTurns = null;
         inputPreviewExhausted = false;
@@ -23644,6 +23732,7 @@ ${dialogueText}`;
       setBusy(false, '미적용 결과를 삭제하고 처리 기준을 생성 전으로 되돌렸습니다.', 'success');
     };
     renderProvider(settings.provider);
+    visibleRouteBefore = {provider:settings.provider,model:modelEl.value};
     if (generatedDraft) {
       const savedTargets = generatedDraft.savedTargets || {};
       const savedSelections = generatedDraft.savedSelections || {};
@@ -31978,7 +32067,7 @@ RP 원문과 사용자 확정 메모를 사실 근거로 삼는다. Crack의 미
   function longTermAutoGuard(room,lane,revision,connection) {
     const config=longTermState(room)[lane];
     if(state.currentRoom!==room||!(lane==='firstStage'?config.autoEnabled:config.enabled)||!config.autoApply
-       ||config.modeRevision!==revision||JSON.stringify(longTermAiSettings().settings)!==connection
+       ||config.modeRevision!==revision||!rpcmAiConnectionMatches(connection,rpcmAiConnectionStamp(longTermAiSettings().settings))
        ||longTermManualWaiting(room)||aiMemoryEditingNow())throw new Error('자동 반영 보류 · 설정 전환 또는 수동 작업 중입니다. 저장된 결과를 검토해 주세요.');
   }
   function longTermRange(room, turns, mode, startIndex, endIndex) {
@@ -32681,10 +32770,10 @@ RP 원문과 사용자 확정 메모를 사실 근거로 삼는다. Crack의 미
       await longTermWithLock(room,'native-scope',()=>longTermStartNativeScope(room));
       return;
     }
-    const revision=native.modeRevision,connection=JSON.stringify(longTermAiSettings().settings);
-    const guard=()=>{if(force&&!native.enabled){if(state.currentRoom!==room||native.modeRevision!==revision||JSON.stringify(longTermAiSettings().settings)!==connection||longTermManualWaiting(room))throw new Error('수동 실행 중 방·설정·작업 상태가 바뀌었습니다.');}else longTermAutoGuard(room,'nativeAuto',revision,connection);};
+    const revision=native.modeRevision,connection=rpcmAiConnectionStamp(longTermAiSettings().settings);
+    const guard=()=>{if(force&&!native.enabled){if(state.currentRoom!==room||native.modeRevision!==revision||!rpcmAiConnectionMatches(connection,rpcmAiConnectionStamp(longTermAiSettings().settings))||longTermManualWaiting(room))throw new Error('수동 실행 중 방·설정·작업 상태가 바뀌었습니다.');}else longTermAutoGuard(room,'nativeAuto',revision,connection);};
     await longTermWithLock(room,'native-auto',async()=>{
-      if(native.pendingApply){if(native.autoApply&&native.pendingApply.autoApplyEligible!==false&&native.pendingApply.modeRevision===revision&&native.pendingApply.connectionStamp===connection){guard();await longTermApplyNative(room,native.pendingApply,guard);}else native.status='계획 검토 대기';return;}
+      if(native.pendingApply){if(native.autoApply&&native.pendingApply.autoApplyEligible!==false&&native.pendingApply.modeRevision===revision&&rpcmAiConnectionMatches(native.pendingApply.connectionStamp,connection)){guard();await longTermApplyNative(room,native.pendingApply,guard);}else native.status='계획 검토 대기';return;}
       const inventory=await longTermFetch(room),allNative=inventory.filter(item=>longTermNative(item,room));
       let metadataChanged=false;
       const presentIds=new Set(inventory.map(longTermId));
@@ -36780,7 +36869,7 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
     if(!secret){row.status='인증 필요';row.error='API 인증 정보가 없습니다. AI · API 설정에서 연결해 주세요.';row.failedEnd=String((aiMemoryRuntime.lastCounts.get(String(room.chatId))||{}).lastKey||'');await saveRoom(room).catch(()=>{});aiMemoryRefreshStatusUi(room);throw new Error(row.error);}
     aiMemoryRuntime.busy=true;aiMemoryRuntime.roomId=String(room.chatId);
     row.status='원문 확인 중';row.error='';
-    const policy=Object.fromEntries(Object.keys(AI_MEMORY_AREAS).map(key=>{const config=aiMemoryConfig(room),target=config.areas[key];return [key,{autoApplyEligible:config.enabled&&target.enabled&&target.autoApply,applyRevision:target.applyRevision,globalApplyRevision:config.applyRevision,connectionStamp:JSON.stringify(aiFeatureSettings(loadAiSummarySettings(),key==='timeline'?'timeline':'summary'))}];}));
+    const policy=Object.fromEntries(Object.keys(AI_MEMORY_AREAS).map(key=>{const config=aiMemoryConfig(room),target=config.areas[key];return [key,{autoApplyEligible:config.enabled&&target.enabled&&target.autoApply,applyRevision:target.applyRevision,globalApplyRevision:config.applyRevision,connectionStamp:rpcmAiConnectionStamp(aiFeatureSettings(loadAiSummarySettings(),key==='timeline'?'timeline':'summary'))}];}));
     let pairedArea='',pairedRow=null;
     try{
       const allTurns=await aiMemoryScopedTurns(room,[area,options.pairArea].filter(key=>AI_MEMORY_AREAS[key]));
@@ -37068,7 +37157,7 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
     return config.enabled&&row.enabled&&row.autoApply&&!aiMemoryManualWaiting(room,area)
       &&draft.autoApplyEligible===true&&draft.applyRevision===row.applyRevision
       &&draft.globalApplyRevision===config.applyRevision
-      &&draft.connectionStamp===JSON.stringify(aiFeatureSettings(loadAiSummarySettings(),area==='timeline'?'timeline':'summary'));
+      &&rpcmAiConnectionMatches(draft.connectionStamp,rpcmAiConnectionStamp(aiFeatureSettings(loadAiSummarySettings(),area==='timeline'?'timeline':'summary')));
   }
   function aiMemoryAutoPermission(room,area,draft) {return !areaResetPaused(room)&&state.currentRoom===room&&aiMemoryPolicyMatches(room,area,draft); }
   function aiMemoryEditingNow() {
@@ -37329,7 +37418,8 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
         const row=config.areas[area];
         if(!selected(area,options.scope)||!row.enabled||row.draft||aiMemoryManualWaiting(room,area)||(!options.force&&(!config.enabled||row.failedEnd===String(turns.at(-1)?.key||'')||aiMemoryReadyCount(room,area,turns)<row.interval)))continue;
         const source=options.force?turns:settledAutomaticTurns(turns,aiMemoryPending(room,area,turns).index+1);
-        const planned=await aiMemoryPacketPlan(room,area,source,options),settings=connection(area),stamp=JSON.stringify(settings);
+        const planned=await aiMemoryPacketPlan(room,area,source,options),settings=connection(area),stamp=rpcmAiConnectionStamp(settings);
+        if(!stamp)throw new Error('이 항목의 AI 연결 모델을 확인해 주세요.');
         const entry={area,...planned};
         let job=[...jobs].reverse().find(item=>item.stamp===stamp);
         if(job){const q=request(room,{entries:[...job.entries,entry]});if(q.prompt.length+q.instruction.length>limit)job=null;}
@@ -37447,7 +37537,7 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
       const policies={},snapshots={},metas={};
       for(const {area,startIndex,endIndex,bundle} of job.entries){
         const config=aiMemoryConfig(room),row=config.areas[area];
-        if(!row.enabled||row.draft||aiMemoryManualWaiting(room,area)||JSON.stringify(connection(area))!==job.stamp||(!options.force&&(!config.enabled||aiMemoryReadyCount(room,area,turns)<row.interval)))throw new Error('묶음 설정·초안·주기가 바뀌었습니다.');
+        if(!row.enabled||row.draft||aiMemoryManualWaiting(room,area)||!rpcmAiConnectionMatches(job.stamp,rpcmAiConnectionStamp(connection(area)))||(!options.force&&(!config.enabled||aiMemoryReadyCount(room,area,turns)<row.interval)))throw new Error('묶음 설정·초안·주기가 바뀌었습니다.');
         policies[area]={autoApplyEligible:config.enabled&&row.enabled&&row.autoApply,applyRevision:row.applyRevision,globalApplyRevision:config.applyRevision,connectionStamp:job.stamp};
         metas[area]=manualGuideMetadata(room,AI_MEMORY_AREAS[area].manual,bundle.guide);
         snapshots[area]=aiMemoryAreaSnapshot(room,area);row.plannedStart=String(turns[startIndex].key);row.plannedEnd=String(turns[endIndex].key);row.lastAttemptKey=String(turns.at(-1).key);row.status=`묶음 요청 ${options.requestIndex}/${options.requestCount} · API 생성 중`;row.error='';
@@ -40188,7 +40278,7 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
         await saveRoom(room);
         await armInjection(room);
       } catch (e) {
-        notify(e.message, 'error', 6000);
+        notify(e, 'error', 6000);
         renderModalIfOpen();
       }
     };
