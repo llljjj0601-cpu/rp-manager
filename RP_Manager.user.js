@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽위시 RP Manager
 // @namespace    local.rp.context.manager
-// @version      0.17.99
+// @version      0.18.0
 // @description  장기 RP용 현재상태·날짜로그·연속성 타임라인·캐릭터 설정을 관리하고, 검수형 AI 생성과 필요한 컨텍스트 자동 주입을 지원합니다.
 // @author       User
 // @license      All Rights Reserved
@@ -1034,7 +1034,7 @@ const wrpmFullBackupV2 = (() => {
         const style=document.createElement('style');
         style.textContent=':host{all:initial}section{box-sizing:border-box;width:280px;border:1px solid #d898ba;border-radius:12px;background:#fff4f9;color:#442d3b;padding:12px;font:13px/1.5 system-ui;box-shadow:0 4px 20px #0003}strong,span{display:block}span{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}button{font:inherit;margin-top:8px;padding:5px 9px;border:1px solid #b982a2;border-radius:6px;background:white;color:#442d3b;cursor:pointer}';
         const card=document.createElement('section');
-        card.innerHTML='<strong>WISH 0.17.99 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
+        card.innerHTML='<strong>WISH 0.18.0 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
         card.querySelector('button').onclick=()=>{dismissed=true;host?.remove();host=null;};
         root.append(style,card);document.documentElement.appendChild(host);
         for(const [key,value] of Object.entries({position:'fixed',right:'16px',top:'112px','z-index':'2147483647',display:'block',visibility:'visible',opacity:'1',width:'280px',height:'auto'}))host.style.setProperty(key,value,'important');
@@ -1057,13 +1057,13 @@ const wrpmFullBackupV2 = (() => {
     wishBoot.status('duplicate', '다른 RP Manager 실행이 감지됐습니다. 버전: '+String(window.__WISH_RP_MANAGER_LOADED__.version||'알 수 없음'));
     return;
   }
-  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.17.99', loadedAt: Date.now() };
+  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.18.0', loadedAt: Date.now() };
   // 같은 페이지에 남아 있는 v0.8.10 복사본이 뒤늦게 시작되는 경우도 차단합니다.
   window.__RP_MANAGER_0810_LOADED__ = true;
 
   const APP = {
     name: '🪽위시 RP Manager',
-    version: '0.17.99',
+    version: '0.18.0',
     dbName: 'RPContextManagerDB',
     dbVersion: 2,
     storeName: 'rooms',
@@ -37409,8 +37409,13 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
     }
     function parse(raw,areas) {
       const object=rpcmAiOutputObject48(raw),results=object?.results;
-      if(object?.version!=='WISH_AI_BUNDLE_V1'||!results||Array.isArray(results)||typeof results!=='object'||Object.keys(results).length!==areas.length||Object.keys(results).some(key=>!areas.includes(key))||areas.some(key=>typeof results[key]!=='string'))throw new Error('묶음 결과에 요청한 항목의 전체 본문 문자열이 모두 필요합니다.');
+      if(object?.version!=='WISH_AI_BUNDLE_V1'||!results||Array.isArray(results)||typeof results!=='object'||Object.keys(results).some(key=>!areas.includes(key)))throw new Error('묶음 결과의 버전과 요청 항목을 확인해 주세요.');
       return results;
+    }
+    function companion(area){
+      if(area==='currentState')return 'importantItems';
+      if(area==='importantItems')return 'currentState';
+      return '';
     }
     async function plan(room,turns,options={}) {
       const config=aiMemoryConfig(room),jobs=[];
@@ -37511,9 +37516,11 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
       }finally{if(release){manualUpdateRuntime.commits.delete(roomKey);manualUpdateRuntime.commitLocks.delete(roomKey);release();}}
     }
     async function apply(room,drafts){
-      if(drafts.some(d=>d.validationError||d.stale||d.bundleError))return false;
+      if(drafts.some(d=>d.stale||d.bundleError))return false;
       const eligible=[];
       try{for(const draft of drafts){
+        const pairedArea=companion(draft.area);
+        if(draft.validationError||(pairedArea&&drafts.some(other=>other.area===pairedArea&&other.validationError)))continue;
         const row=aiMemoryConfig(room).areas[draft.area];
         if(!row.enabled||aiMemoryManualWaiting(room,draft.area)||row.autoApplyError)continue;
         if(!draft.noChange&&!aiMemoryAutoPermission(room,draft.area,draft))continue;
@@ -37542,37 +37549,70 @@ reason은 각 항목에서 무엇을 줄이거나 합쳤는지와 그 이유를 
         metas[area]=manualGuideMetadata(room,AI_MEMORY_AREAS[area].manual,bundle.guide);
         snapshots[area]=aiMemoryAreaSnapshot(room,area);row.plannedStart=String(turns[startIndex].key);row.plannedEnd=String(turns[endIndex].key);row.lastAttemptKey=String(turns.at(-1).key);row.status=`묶음 요청 ${options.requestIndex}/${options.requestCount} · API 생성 중`;row.error='';
       }
-      const q=request(room,job),areas=job.entries.map(e=>e.area);
+      const initialRequest=request(room,job);
       await saveRoom(room);assertRoom(room);aiMemoryRefreshStatusUi(room);
-      let result,outputs,error='',firstOutput='';
-      for(let attempt=0;attempt<2;attempt++){
-        // Provider owns transient retries and usage accounting; only successful malformed output gets one correction.
-        const correction=attempt?(' 이전 응답의 형식 검증에 실패했습니다. results 키와 각 항목의 전체 형식·REF를 확인하세요. 오류: '+error.slice(0,600)).slice(0,Math.max(0,limit-q.prompt.length-q.instruction.length)):'';
-        try{const response=await callAiSummaryProvider(provider,job.settings,secret,q.instruction+correction,q.prompt,job.entries.length>1?32768:16384,message=>{if(state.currentRoom===room)for(const area of areas)aiMemoryConfig(room).areas[area].status=`묶음 요청 ${options.requestIndex}/${options.requestCount} · ${message}`;},{feature:areas.length===1?feature(areas[0]):'summary',room,allowEmptyText:false});result=response;}
-        catch(failure){if(!result)throw failure;error='보정 요청 실패 · 받은 원문 보관: '+String(failure.message||failure);outputs=null;break;}
-        if(state.currentRoom!==room){try{outputs=parse(result.text,areas);}catch(_){outputs=null;}error='생성 중 방이 바뀌었습니다. 원래 방에서 결과를 다시 검토해 주세요.';break;}
-        assertRoom(room);error='';
-        try{if(/MAX_TOKENS|LENGTH|TOKEN_LIMIT|INCOMPLETE|BUDGET_EXCEEDED/i.test(String(result.finishReason||'')))throw new Error('AI 출력이 중간에 끊겼습니다. 원문을 보관합니다.');outputs=parse(result.text,areas);
-          for(const entry of job.entries){
+      const outcomes=new Map();
+      let pending=job.entries,firstOutput='';
+      for(let attempt=0;attempt<2&&pending.length;attempt++){
+        const q=attempt?request(room,{entries:pending}):initialRequest,areas=pending.map(entry=>entry.area);
+        const reasons=attempt?areas.map(area=>`${AI_MEMORY_AREAS[area].label}: ${outcomes.get(area).error}`).join(' / '):'';
+        const correction=attempt?(' 이전 응답의 형식 검증에 실패했습니다. 이번에 요청한 항목만 다시 작성하세요. 오류: '+reasons.slice(0,600)).slice(0,Math.max(0,limit-q.prompt.length-q.instruction.length)):'';
+        let response;
+        try{response=await callAiSummaryProvider(provider,job.settings,secret,q.instruction+correction,q.prompt,areas.length>1?32768:16384,message=>{if(state.currentRoom===room)for(const area of areas)aiMemoryConfig(room).areas[area].status=`묶음 요청 ${options.requestIndex}/${options.requestCount} · ${message}`;},{feature:areas.length===1?feature(areas[0]):'summary',room,allowEmptyText:false});}
+        catch(failure){
+          if(!attempt)throw failure;
+          for(const area of areas){const outcome=outcomes.get(area);outcome.error='보정 요청 실패 · 받은 원문 보관: '+String(failure.message||failure);}
+          break;
+        }
+        const roomChanged=state.currentRoom!==room;
+        if(!roomChanged)assertRoom(room);
+        let results={},envelopeError='';
+        try{
+          if(/MAX_TOKENS|LENGTH|TOKEN_LIMIT|INCOMPLETE|BUDGET_EXCEEDED/i.test(String(response.finishReason||'')))throw new Error('AI 출력이 중간에 끊겼습니다. 원문을 보관합니다.');
+          results=parse(response.text,areas);
+        }catch(error){envelopeError=String(error.message||error);}
+        for(const entry of pending){
+          const {area}=entry,other=companion(area);
+          const hasOutput=Object.hasOwn(results,area)&&typeof results[area]==='string';
+          const sharedOtherOutput=typeof results[other]==='string'?results[other]:'';
+          const output=hasOutput?results[area]:String(response.text||'');
+          let error=roomChanged?'생성 중 방이 바뀌었습니다. 원래 방에서 결과를 다시 검토해 주세요.':envelopeError;
+          if(!error&&!hasOutput)error=`${AI_MEMORY_AREAS[area].label} 결과 본문 문자열이 없습니다.`;
+          if(!error)try{
             const trial={packetDraft:structuredClone(entry.bundle.draft)};
-            if(entry.area==='currentState'||entry.area==='importantItems'){trial.sharedCurrentItems=true;trial.sharedCurrentItemsSlots=structuredClone(sharedSlots);trial.sharedOtherOutput=outputs[entry.area==='currentState'?'importantItems':'currentState']||'';}
-            aiMemoryPrepare(structuredClone(room),entry.area,trial,outputs[entry.area]);
-          }}catch(e){error=e.message;outputs=null;}
-        if(!error)break;
-        if(attempt===0)firstOutput=String(result.text||'');
+            if(other)Object.assign(trial,{sharedCurrentItems:true,sharedCurrentItemsSlots:sharedSlots,sharedOtherOutput});
+            aiMemoryPrepare(structuredClone(room),area,trial,output);
+          }catch(failure){error=String(failure.message||failure);}
+          outcomes.set(area,{response,output,sharedOtherOutput,error});
+        }
+        // When requested together, validate and retry the two halves as one pair.
+        if(areas.includes('currentState')&&areas.includes('importantItems')){
+          const current=outcomes.get('currentState'),items=outcomes.get('importantItems');
+          if(current.error&&!items.error)items.error=`현재상태 확인 필요 · ${current.error}`;
+          if(items.error&&!current.error)current.error=`중요 물품 확인 필요 · ${items.error}`;
+        }
+        if(roomChanged)break;
+        pending=pending.filter(({area})=>outcomes.get(area).error);
+        if(!attempt&&pending.length)firstOutput=String(response.text||'');
       }
       const drafts=[];
+      const firstFailed=job.entries.find(({area})=>outcomes.get(area).error)?.area;
       for(const entry of job.entries){
         const {area,startIndex,endIndex,bundle}=entry,task=AI_MEMORY_AREAS[area].manual,meta=metas[area],historyPrefix=turns.slice(0,endIndex+1).map(t=>[String(t.key),String(t.text)]);
-        const draft={...policies[area],roomId:String(room.chatId),area,bundleId,requestIndex:options.requestIndex,requestCount:options.requestCount,startKey:String(turns[startIndex].key),endKey:String(turns[endIndex].key),startIndex,endIndex,turnCount:endIndex-startIndex+1,historyPrefix,historyStartKey:String(turns[0].key),endAnchorEvidence:{key:String(turns[endIndex].key),hash:aiMemoryAnchorFingerprint(turns[endIndex]),chatId:String(apiChatIdOf(room)),supersededCheckpoint:String(manualCheckpointForTask(room,task).endMessageId||'')},sourceHash:simpleHash(JSON.stringify(historyPrefix)),areaSnapshot:snapshots[area],memoHash,guideHash:meta.hash,guideVersion:meta.version,createdAt:nowIso(),packetDraft:structuredClone(bundle.draft),output:outputs?outputs[area]:String(result.text||''),provider,model:result.model||job.settings.models?.[provider]||'',usage:result.usage||null};
-        if(!drafts.length&&firstOutput)draft.bundleFirstOutput=firstOutput;
-        if(area==='currentState'||area==='importantItems'){
+        const {response,output,sharedOtherOutput,error}=outcomes.get(area);
+        const draft={...policies[area],roomId:String(room.chatId),area,bundleId,requestIndex:options.requestIndex,requestCount:options.requestCount,startKey:String(turns[startIndex].key),endKey:String(turns[endIndex].key),startIndex,endIndex,turnCount:endIndex-startIndex+1,historyPrefix,historyStartKey:String(turns[0].key),endAnchorEvidence:{key:String(turns[endIndex].key),hash:aiMemoryAnchorFingerprint(turns[endIndex]),chatId:String(apiChatIdOf(room)),supersededCheckpoint:String(manualCheckpointForTask(room,task).endMessageId||'')},sourceHash:simpleHash(JSON.stringify(historyPrefix)),areaSnapshot:snapshots[area],memoHash,guideHash:meta.hash,guideVersion:meta.version,createdAt:nowIso(),packetDraft:structuredClone(bundle.draft),output,provider,model:response.model||job.settings.models?.[provider]||'',usage:response.usage||null};
+        if(firstOutput&&(firstFailed?area===firstFailed:!drafts.length))draft.bundleFirstOutput=firstOutput;
+        if(companion(area)){
           draft.sharedCurrentItems=true;draft.sharedCurrentItemsSlots=structuredClone(sharedSlots);
           // A single-area parser ignores the companion output, but needs a stable generation snapshot.
-          draft.sharedOtherOutput=outputs?.[area==='currentState'?'importantItems':'currentState']||'';
+          draft.sharedOtherOutput=sharedOtherOutput;
         }
-        try{await aiMemoryAssertDraft(room,area,draft);if(error)throw new Error(error);const prepared=aiMemoryPrepare(room,area,draft,draft.output);draft.noChange=aiMemoryIsNoChange(room,area,prepared);}
-        catch(e){draft.validationError=String(e.message||e);draft.noChange=false;}
+        draft.validationError=error;
+        draft.noChange=false;
+        try{await aiMemoryAssertDraft(room,area,draft);}
+        catch(failure){draft.bundleError=draft.validationError=String(failure.message||failure);}
+        if(!draft.validationError)try{const prepared=aiMemoryPrepare(room,area,draft,draft.output);draft.noChange=aiMemoryIsNoChange(room,area,prepared);}
+        catch(failure){draft.validationError=String(failure.message||failure);}
         const row=aiMemoryConfig(room).areas[area];row.draft=draft;row.status=draft.validationError?'수정 필요 · 결과 보관':'검토 대기';row.error=draft.validationError||'';row.autoApplyError='';row.failedEnd='';row.lastGeneratedAt=nowIso();row.lastUsage=draft.usage;drafts.push(draft);
       }
       await saveRoom(room);
