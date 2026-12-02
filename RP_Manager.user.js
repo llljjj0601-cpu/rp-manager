@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽위시 RP Manager
 // @namespace    local.rp.context.manager
-// @version      0.18.0
+// @version      0.18.1
 // @description  장기 RP용 현재상태·날짜로그·연속성 타임라인·캐릭터 설정을 관리하고, 검수형 AI 생성과 필요한 컨텍스트 자동 주입을 지원합니다.
 // @author       User
 // @license      All Rights Reserved
@@ -1034,7 +1034,7 @@ const wrpmFullBackupV2 = (() => {
         const style=document.createElement('style');
         style.textContent=':host{all:initial}section{box-sizing:border-box;width:280px;border:1px solid #d898ba;border-radius:12px;background:#fff4f9;color:#442d3b;padding:12px;font:13px/1.5 system-ui;box-shadow:0 4px 20px #0003}strong,span{display:block}span{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}button{font:inherit;margin-top:8px;padding:5px 9px;border:1px solid #b982a2;border-radius:6px;background:white;color:#442d3b;cursor:pointer}';
         const card=document.createElement('section');
-        card.innerHTML='<strong>WISH 0.18.0 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
+        card.innerHTML='<strong>WISH 0.18.1 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
         card.querySelector('button').onclick=()=>{dismissed=true;host?.remove();host=null;};
         root.append(style,card);document.documentElement.appendChild(host);
         for(const [key,value] of Object.entries({position:'fixed',right:'16px',top:'112px','z-index':'2147483647',display:'block',visibility:'visible',opacity:'1',width:'280px',height:'auto'}))host.style.setProperty(key,value,'important');
@@ -1057,13 +1057,13 @@ const wrpmFullBackupV2 = (() => {
     wishBoot.status('duplicate', '다른 RP Manager 실행이 감지됐습니다. 버전: '+String(window.__WISH_RP_MANAGER_LOADED__.version||'알 수 없음'));
     return;
   }
-  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.18.0', loadedAt: Date.now() };
+  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.18.1', loadedAt: Date.now() };
   // 같은 페이지에 남아 있는 v0.8.10 복사본이 뒤늦게 시작되는 경우도 차단합니다.
   window.__RP_MANAGER_0810_LOADED__ = true;
 
   const APP = {
     name: '🪽위시 RP Manager',
-    version: '0.18.0',
+    version: '0.18.1',
     dbName: 'RPContextManagerDB',
     dbVersion: 2,
     storeName: 'rooms',
@@ -13663,7 +13663,7 @@ ${dialogueText}`;
         const result = await patchMessage(apiChatIdOf(room), messageId, text, room);
         const sent = carrierRequestMetrics(text, result.encoding);
         snapshot.carrierPayloadBytes = sent.payloadBytes; snapshot.carrierEncoding = sent.encoding;
-        return {text, items:fitted, snapshot};
+        return {text, items:fitted, snapshot, observedText:result.observedText};
       } catch (error) {
         if (attempt) throw error;
         const status = Number(error?.diagnostic?.httpStatus || 0), refit = error?.code === 'WISH_CARRIER_UTF8_REFIT';
@@ -16738,7 +16738,7 @@ ${dialogueText}`;
         try {
           const sent = await sendCarrierPatch(url, nextText, {read, restore:[before, stripOurContextBlock(nextText).text], netFallback:unanswered && index === candidates.length - 1 ? candidates[0] : ''});
           const observed = sent.observed ?? await read();
-          if (normalizeLineBreaks(observed) === normalizeLineBreaks(nextText)) return {verified:true, encoding:sent.encoding};
+          if (normalizeLineBreaks(observed) === normalizeLineBreaks(nextText)) return {verified:true, encoding:sent.encoding, observedText:observed};
           lastErr = new Error('성공 응답 뒤 서버 본문 미반영');
           unanswered = false;
           break;
@@ -19841,7 +19841,7 @@ ${dialogueText}`;
       const written = await patchCarrierItems(room, bridgeId, bridgeOriginal, bridgeItems);
       bridgeItems = written.items; contextBlock = written.snapshot.contextBlock; injectedText = written.text;
       const bridgePending = { ...p, messageId: bridgeId, originalText: bridgeOriginal };
-      const verification = await verifyInjectedCarrier(room, bridgePending, injectedText);
+      const verification = await verifyInjectedCarrier(room, bridgePending, injectedText, undefined, written.observedText);
       if (!verification.verified) throw new Error('리롤용 이전 답변에 숨김 컨텍스트를 붙이지 못했습니다.');
       bridgeInjected = true;
 
@@ -19952,7 +19952,14 @@ ${dialogueText}`;
     }, true);
   }
 
-  async function verifyInjectedCarrier(room, pending, expectedText, attempts = 4) {
+  async function verifyInjectedCarrier(room, pending, expectedText, attempts = 4, observedText) {
+    const matches = text => {
+      if (!text.includes(APP.markerStart) || !text.includes(APP.markerEnd) || normalizeLineBreaks(text) !== normalizeLineBreaks(expectedText)) return false;
+      const stripped = stripOurContextBlock(text);
+      return stripped.found && normalizeLineBreaks(stripped.text) === normalizeLineBreaks(String(pending.originalText || '').replace(/\s+$/, ''));
+    };
+    // Reuse the exact body read from the server by patchMessage.
+    if (typeof observedText === 'string' && matches(observedText)) return { verified: true, serverChars: observedText.length, text: observedText };
     let lastText = '';
     for (let i = 0; i < attempts; i++) {
       if (i) await sleep([300, 650, 1100, 1600][Math.min(i - 1, 3)]);
@@ -19960,11 +19967,7 @@ ${dialogueText}`;
       if (!current) continue;
       const text = messageTextOf(current);
       lastText = text;
-      const hasMarkers = text.includes(APP.markerStart) && text.includes(APP.markerEnd);
-      const stripped = stripOurContextBlock(text);
-      const originalMatches = stripped.found && normalizeLineBreaks(stripped.text) === normalizeLineBreaks(String(pending.originalText || '').replace(/\s+$/, ''));
-      const exactMatches = normalizeLineBreaks(text) === normalizeLineBreaks(expectedText);
-      if (hasMarkers && originalMatches && exactMatches) {
+      if (matches(text)) {
         return { verified: true, serverChars: text.length, text };
       }
     }
@@ -20030,13 +20033,15 @@ ${dialogueText}`;
     return { found: false, original: currentText, currentText };
   }
 
-  async function verifyCarrierClean(room, messageId, expectedText, attempts = 3) {
+  async function verifyCarrierClean(room, messageId, expectedText, attempts = 3, observedText) {
+    const matches = text => !stripOurContextBlock(text).found && normalizeLineBreaks(text) === normalizeLineBreaks(expectedText);
+    if (typeof observedText === 'string' && matches(observedText)) return { clean: true, reason: 'verified' };
     for (let i = 0; i < attempts; i++) {
       if (i) await sleep([250, 600][Math.min(i - 1, 1)]);
       const current = await fetchMessage(apiChatIdOf(room), messageId);
       if (!current) return { clean: true, reason: 'message_missing' };
       const text = messageTextOf(current);
-      if (!stripOurContextBlock(text).found && normalizeLineBreaks(text) === normalizeLineBreaks(expectedText)) {
+      if (matches(text)) {
         return { clean: true, reason: 'verified' };
       }
     }
@@ -20049,8 +20054,8 @@ ${dialogueText}`;
     if (!stripOurContextBlock(info.currentText).found) return { restored: false, reason: 'already_clean' };
     const restoreText = info.original;
     if (restoreText == null) throw new Error('복원할 최신 AI 원문을 찾지 못했습니다.');
-    await patchMessage(apiChatIdOf(room), p.messageId, restoreText, room);
-    const verification = await verifyCarrierClean(room, p.messageId, restoreText);
+    const sent = await patchMessage(apiChatIdOf(room), p.messageId, restoreText, room);
+    const verification = await verifyCarrierClean(room, p.messageId, restoreText, undefined, sent?.observedText);
     if (!verification.clean) throw new Error('AI 원문 복원 후 서버 재검증에 실패했습니다. 복구 정보는 유지됩니다.');
     return { restored: true, reason: 'ok' };
   }
@@ -20081,7 +20086,7 @@ ${dialogueText}`;
     try {
       const sent = await patchMessage(apiChatIdOf(room), pending.messageId, previousInjectedText, room);
       rollbackMetrics = carrierRequestMetrics(previousInjectedText, sent.encoding);
-      const rollback = await verifyInjectedCarrier(room, pending, previousInjectedText, 3);
+      const rollback = await verifyInjectedCarrier(room, pending, previousInjectedText, 3, sent.observedText);
       rollbackVerified = !!rollback.verified;
     } catch (_) {}
     if (!rollbackVerified) return false;
@@ -20196,8 +20201,9 @@ ${dialogueText}`;
     let injectedText = buildInjectedMessage(p.originalText, contextBlock);
     let requestMetrics = assertCarrierRequestWithinLimits(room, injectedText, '변경 후 carrier 총 길이');
     const previousInjectedText = buildInjectedMessage(p.originalText, p.contextBlock || buildContextBlockFromItems(activePendingItems(p)));
+    let written;
     try {
-      const written = await patchCarrierItems(room, p.messageId, p.originalText, active);
+      written = await patchCarrierItems(room, p.messageId, p.originalText, active);
       active = written.items; contextBlock = written.snapshot.contextBlock; injectedText = written.text;
       requestMetrics = carrierRequestMetrics(injectedText, written.snapshot.carrierEncoding);
       retainCarrierSelection(p, active);
@@ -20206,7 +20212,7 @@ ${dialogueText}`;
       throw new Error(`주입 내용 서버 갱신 실패: ${patchError.message}. ${rollbackVerified ? '직전 정상 주입본으로 복원했으며 저장된 로그 원문은 유지됩니다.' : '복원 확인 전이므로 주입 백업을 유지했습니다.'}`);
     }
     const next = { ...p, carrierEncoding:requestMetrics.encoding, contextBlock, injectedChars: contextBlock.length, carrierChars: injectedText.length, carrierMessageBytes:requestMetrics.messageBytes, carrierPayloadBytes:requestMetrics.payloadBytes, verified: false, verifiedAt: null };
-    const verification = await verifyInjectedCarrier(room, next, injectedText);
+    const verification = await verifyInjectedCarrier(room, next, injectedText, undefined, written.observedText);
     if (!verification.verified) {
       const rollbackVerified = await rollbackPendingCarrierUpdate(room, p, previousInjectedText);
       throw new Error(`변경된 주입문의 서버 확인에 실패했습니다. ${rollbackVerified ? '직전 정상 주입본으로 복원했으며 저장된 로그 원문은 유지됩니다.' : '복원 확인 전이므로 주입 백업을 유지했습니다.'} 전송 ${formatCount(requestMetrics.chars)}자 · 요청 본문 ${requestMetrics.encoding} ${formatCount(requestMetrics.payloadBytes)}바이트`);
@@ -21774,7 +21780,7 @@ ${dialogueText}`;
     items = written.items; contextBlock = written.snapshot.contextBlock; injectedText = written.text;
     Object.assign(pending, written.snapshot, {items});
     stampVerifiedPendingSnapshot(pending, items, contextBlock);
-    const verification = await verifyInjectedCarrier(room, pending, injectedText);
+    const verification = await verifyInjectedCarrier(room, pending, injectedText, undefined, written.observedText);
     if (!verification.verified) {
       try {
         await restoreCarrierOnly(room, pending);
@@ -21924,7 +21930,7 @@ ${dialogueText}`;
     Object.assign(nextPending, written.snapshot);
     retainCarrierSelection(nextPending, active);
     stampVerifiedPendingSnapshot(nextPending, active, contextBlock);
-    const verification = await verifyInjectedCarrier(room, nextPending, nextInjected);
+    const verification = await verifyInjectedCarrier(room, nextPending, nextInjected, undefined, written.observedText);
     if (!verification.verified) {
       try {
         await restoreCarrierOnly(room, nextPending);
@@ -22062,7 +22068,7 @@ ${dialogueText}`;
               const written = await patchCarrierItems(room, p.messageId, carrierText, active);
               active = written.items; contextBlock = written.snapshot.contextBlock; injected = written.text;
               const requestMetrics = carrierRequestMetrics(injected);
-              const reapplied = await verifyInjectedCarrier(room, p, injected, 3);
+              const reapplied = await verifyInjectedCarrier(room, p, injected, 3, written.observedText);
               if (!reapplied.verified) throw new Error('carrier 재주입 서버 검증 실패');
               p.contextBlock = contextBlock; p.carrierChars = injected.length; p.carrierMessageBytes = requestMetrics.messageBytes; p.carrierPayloadBytes = requestMetrics.payloadBytes; p.serverChars = reapplied.serverChars;
               Object.assign(p, written.snapshot);
