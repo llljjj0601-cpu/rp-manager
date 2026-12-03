@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽위시 RP Manager
 // @namespace    local.rp.context.manager
-// @version      0.18.2
+// @version      0.18.4
 // @description  장기 RP용 현재상태·날짜로그·연속성 타임라인·캐릭터 설정을 관리하고, 검수형 AI 생성과 필요한 컨텍스트 자동 주입을 지원합니다.
 // @author       Mongsim
 // @license      All Rights Reserved
@@ -1034,7 +1034,7 @@ const wrpmFullBackupV2 = (() => {
         const style=document.createElement('style');
         style.textContent=':host{all:initial}section{box-sizing:border-box;width:280px;border:1px solid #d898ba;border-radius:12px;background:#fff4f9;color:#442d3b;padding:12px;font:13px/1.5 system-ui;box-shadow:0 4px 20px #0003}strong,span{display:block}span{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:5px}button{font:inherit;margin-top:8px;padding:5px 9px;border:1px solid #b982a2;border-radius:6px;background:white;color:#442d3b;cursor:pointer}';
         const card=document.createElement('section');
-        card.innerHTML='<strong>WISH 0.18.2 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
+        card.innerHTML='<strong>WISH 0.18.4 · 실행 상태</strong><span role="status" aria-live="polite"></span><button type="button">닫기</button>';
         card.querySelector('button').onclick=()=>{dismissed=true;host?.remove();host=null;};
         root.append(style,card);document.documentElement.appendChild(host);
         for(const [key,value] of Object.entries({position:'fixed',right:'16px',top:'112px','z-index':'2147483647',display:'block',visibility:'visible',opacity:'1',width:'280px',height:'auto'}))host.style.setProperty(key,value,'important');
@@ -1057,13 +1057,13 @@ const wrpmFullBackupV2 = (() => {
     wishBoot.status('duplicate', '다른 RP Manager 실행이 감지됐습니다. 버전: '+String(window.__WISH_RP_MANAGER_LOADED__.version||'알 수 없음'));
     return;
   }
-  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.18.2', loadedAt: Date.now() };
+  window.__WISH_RP_MANAGER_LOADED__ = { version: '0.18.4', loadedAt: Date.now() };
   // 같은 페이지에 남아 있는 v0.8.10 복사본이 뒤늦게 시작되는 경우도 차단합니다.
   window.__RP_MANAGER_0810_LOADED__ = true;
 
   const APP = {
     name: '🪽위시 RP Manager',
-    version: '0.18.2',
+    version: '0.18.4',
     dbName: 'RPContextManagerDB',
     dbVersion: 2,
     storeName: 'rooms',
@@ -19746,6 +19746,29 @@ ${dialogueText}`;
     return fitItemsToCarrierLimits(room, originalText, activePendingItems(pending));
   }
 
+  function managerRerollContext(recent, latestAssistant) {
+    const latestId = String(messageIdOf(latestAssistant) || '');
+    const index = recent.indexOf(latestAssistant);
+    const userIndex = recent.findIndex((message, i) => i > index && messageRoleOf(message) === 'user');
+    if (userIndex < 0) return { user:null, candidates:[] };
+    const user = recent[userIndex];
+    let candidates = recent.slice(userIndex + 1).filter(message =>
+      messageRoleOf(message) === 'assistant' && messageIdOf(message) && String(messageIdOf(message)) !== latestId);
+    // Match the actual version continued by the USER, as Core does.
+    const parent = String(user.parentTurnId || '');
+    const nearest = candidates[0];
+    if (parent && nearest?.turnId) {
+      const group = String(nearest.parentTurnId || '');
+      const sameTurn = candidates.filter(message => String(message.parentTurnId || '') === group &&
+        (group || !recent.slice(recent.indexOf(message) + 1).some(row => messageRoleOf(row) === 'user')));
+      if (sameTurn.every(message => message.turnId && recent.filter(row => String(row.turnId || '') === String(message.turnId)).length === 1)) {
+        const chosen = sameTurn.find(message => String(message.turnId) === parent);
+        if (chosen) candidates = [chosen];
+      }
+    }
+    return { user, candidates };
+  }
+
   async function settleCarrierBeforeReroll(room, maxWaitMs = 9000) {
     const deadline = Date.now() + Math.max(2000, Number(maxWaitMs) || 9000);
     let lastError = null;
@@ -19768,7 +19791,7 @@ ${dialogueText}`;
       const latestAssistant = recent.find(message => messageRoleOf(message) === 'assistant');
       const latestId = messageIdOf(latestAssistant);
       if (!latestId) throw new Error('최근 AI 답변을 찾지 못했습니다.');
-      if (String(latestId) !== String(room.pending.messageId || '')) {
+      if (String(latestId) !== String(room.pending.baselineAssistantId || room.pending.messageId || '')) {
         try {
           await reanchorAfterResponse(room, latestAssistant, { countTurn:false, reason:'reroll-sync' });
         } catch (error) {
@@ -19778,7 +19801,7 @@ ${dialogueText}`;
         }
       }
       if (!room.pending) return { active:false };
-      if (!room.pending.reroll && String(room.pending.messageId || '') === String(latestId)) {
+      if (!room.pending.reroll && String(room.pending.baselineAssistantId || room.pending.messageId || '') === String(latestId)) {
         return { active:true, messageId:String(latestId) };
       }
       await sleep(350);
@@ -19790,24 +19813,28 @@ ${dialogueText}`;
     const p = room?.pending;
     if (!p) return { prepared: false, reason: 'inactive' };
     if (p.reroll) throw new Error('이전 리롤을 처리 중입니다. 잠시 뒤 다시 눌러 주세요.');
+    if (p.carrierRestoreRequired || loadPendingBackup(room.chatId)?.carrierRestoreRequired) {
+      throw new Error('AI 원문 복원 확인이 필요하여 리롤을 보류합니다.');
+    }
 
     const recent = await fetchRecentMessages(apiChatIdOf(room), 50);
-    const sourceIndex = recent.findIndex(m => String(messageIdOf(m) || '') === String(p.messageId || ''));
-    if (sourceIndex < 0 || messageRoleOf(recent[sourceIndex]) !== 'assistant') {
-      throw new Error('리롤할 최신 AI 답변을 서버에서 찾지 못했습니다.');
-    }
     const latestAssistant = recent.find(m => messageRoleOf(m) === 'assistant');
-    if (String(messageIdOf(latestAssistant) || '') !== String(p.messageId || '')) {
+    const sourceId = String(messageIdOf(latestAssistant) || '');
+    if (!sourceId) throw new Error('리롤할 최신 AI 답변을 서버에서 찾지 못했습니다.');
+    const baselineId = p.baselineAssistantId || p.messageId;
+    if (sourceId !== String(baselineId || '') && sourceId !== String(p.messageId || '')) {
       throw new Error('주입 위치가 최신 답변과 달라 먼저 자동 이동을 기다려야 합니다.');
     }
 
-    const sourceLive = await carrierOriginalFromServer(room, p);
+    const sourceLive = await carrierOriginalFromServer(room, p.messageId === sourceId ? p : { messageId:sourceId });
     if (!sourceLive.currentText) throw new Error('리롤할 AI 답변 원문을 읽지 못했습니다.');
     const sourceOriginal = sourceLive.original;
     const maxChars = Number(room.maxChars) || APP.defaultMaxChars;
-    const originUserIndex = recent.findIndex((message, index) => index > sourceIndex && messageRoleOf(message) === 'user');
-    if (originUserIndex < 0) throw new Error('리롤 대상 USER 입력을 서버 기록에서 찾지 못했습니다.');
-    const originUserMessageId = String(messageIdOf(recent[originUserIndex]) || recent[originUserIndex]?.turnId || '');
+    const {user, candidates} = managerRerollContext(recent, latestAssistant);
+    if (!user && (recent.length >= 50 || recent.some(message => messageRoleOf(message) === 'user'))) {
+      throw new Error('리롤 대상 USER 입력을 서버 기록에서 찾지 못했습니다.');
+    }
+    const originUserMessageId = String(messageIdOf(user) || user?.turnId || '');
     let bridgeMessage = null;
     let bridgeOriginal = '';
     let bridgeItems = [];
@@ -19817,8 +19844,7 @@ ${dialogueText}`;
     // 같은 USER 입력에서 갈라진 이전 리롤 답변은 새 답변의 생성 문맥에 포함되지 않습니다.
     // 따라서 반드시 리롤 대상 USER 입력보다 앞에 있는 AI 답변을 임시 carrier로 사용합니다.
     // 길이 제한에 걸리면 한 단계 더 오래된 AI 답변을 찾습니다.
-    for (const candidate of recent.slice(originUserIndex + 1)) {
-      if (messageRoleOf(candidate) !== 'assistant' || !messageIdOf(candidate)) continue;
+    for (const candidate of candidates) {
       const raw = messageTextOf(candidate);
       if (!raw) continue;
       const clean = stripOurContextBlock(raw).text || raw;
@@ -19833,67 +19859,54 @@ ${dialogueText}`;
       injectedText = injected;
       break;
     }
-    if (!bridgeMessage) throw new Error('리롤용 컨텍스트를 옮길 이전 AI 답변을 찾지 못했습니다.');
-
-    const bridgeId = messageIdOf(bridgeMessage);
+    if (!bridgeMessage && (candidates.length || recent.length >= 50)) {
+      throw new Error('리롤용 컨텍스트를 옮길 이전 AI 답변을 찾지 못했습니다.');
+    }
+    const bridgeId = String(messageIdOf(bridgeMessage) || '');
+    const bridgeRaw = messageTextOf(bridgeMessage);
     const previousPending = { ...p, items: clonePendingItems(p.items) };
+    const nextPending = { ...p, baselineAssistantId:sourceId, reroll:{
+      sourceMessageId:sourceId, sourceTurnId:String(latestAssistant.turnId || ''), sourceOriginalText:sourceOriginal,
+      originUserMessageId, bridgeMessageId:bridgeId, startedAt:Date.now(),
+    }};
     let bridgeInjected = false;
-    let sourceRestored = false;
+    let restoredCarrier = null;
     try {
-      const written = await patchCarrierItems(room, bridgeId, bridgeOriginal, bridgeItems);
-      bridgeItems = written.items; contextBlock = written.snapshot.contextBlock; injectedText = written.text;
-      const bridgePending = { ...p, messageId: bridgeId, originalText: bridgeOriginal };
-      const verification = await verifyInjectedCarrier(room, bridgePending, injectedText, undefined, written.observedText);
-      if (!verification.verified) throw new Error('리롤용 이전 답변에 숨김 컨텍스트를 붙이지 못했습니다.');
-      bridgeInjected = true;
-
-      await restoreCarrierOnly(room, p);
-      sourceRestored = true;
-
-      const nextPending = {
-        ...p,
-        messageId: bridgeId,
-        originalText: bridgeOriginal,
-        baselineAssistantId: String(p.messageId),
-        armedAt: Date.now(),
-        carrierArmedAt: Date.now(),
-        contextBlock,
-        injectedChars: contextBlock.length,
-        originalChars: bridgeOriginal.length,
-        carrierChars: injectedText.length,
-        carrierMessageBytes: carrierRequestMetrics(injectedText).messageBytes,
-        carrierPayloadBytes: carrierRequestMetrics(injectedText).payloadBytes,
-        carrierEncoding: carrierRequestMetrics(injectedText).encoding,
-        serverChars: verification.serverChars,
-        verified: true,
-        verifiedAt: Date.now(),
-        reroll: {
-          sourceMessageId: String(p.messageId),
-          sourceOriginalText: sourceOriginal,
-          originUserMessageId,
-          bridgeMessageId: String(bridgeId),
-          startedAt: Date.now(),
-        },
-      };
-      Object.assign(nextPending, written.snapshot);
-      // 예산에 맞춰 임시 carrier에 들어간 항목만 유지합니다. 유지 횟수 값은 그대로입니다.
-      nextPending.items = clonePendingItems(bridgeItems);
-      stampVerifiedPendingSnapshot(nextPending, bridgeItems, contextBlock);
+      if (!bridgeId) {
+        Object.assign(nextPending,{messageId:'',originalText:'',contextBlock:'',injectedChars:0,originalChars:0,carrierChars:0,
+          carrierMessageBytes:0,carrierPayloadBytes:0,carrierEncoding:'',serverChars:0,verified:false,verifiedAt:null});
+        stampVerifiedPendingSnapshot(nextPending, nextPending.items, '');
+      } else if (String(p.messageId) !== bridgeId || !p.verified ||
+          normalizeLineBreaks(p.originalText) !== normalizeLineBreaks(bridgeOriginal) ||
+          normalizeLineBreaks(bridgeRaw) !== normalizeLineBreaks(injectedText)) {
+        const written = await patchCarrierItems(room, bridgeId, bridgeOriginal, bridgeItems);
+        bridgeInjected = true;
+        const bridgePending = { ...p, messageId:bridgeId, originalText:bridgeOriginal };
+        const verification = await verifyInjectedCarrier(room, bridgePending, written.text, undefined, written.observedText);
+        if (!verification.verified) throw new Error('리롤용 이전 답변에 숨김 컨텍스트를 붙이지 못했습니다.');
+        Object.assign(nextPending,written.snapshot,{messageId:bridgeId,originalText:bridgeOriginal,
+          armedAt:Date.now(),carrierArmedAt:Date.now(),serverChars:verification.serverChars,verified:true,verifiedAt:Date.now(),
+          items:clonePendingItems(written.items)});
+        stampVerifiedPendingSnapshot(nextPending, written.items, written.snapshot.contextBlock);
+      }
+      if (p.messageId && String(p.messageId) !== bridgeId) restoredCarrier = await restoreCarrierOnly(room, p);
+      nextPending.reroll.startedAt = Date.now();
       room.pending = nextPending;
       savePendingBackup(room.chatId, nextPending);
       await saveRoom(room);
       if (room.chatId === state.currentChatId) state.currentRoom = room;
       sanitizeRenderedContextSoon();
-      return { prepared: true, bridgeId, sourceId: p.messageId };
+      return { prepared: true, bridgeId, sourceId };
     } catch (error) {
       // 리롤 실행 전 준비가 실패하면 기존 carrier 상태로 최대한 되돌립니다.
+      if (room.pending?.carrierRestoreRequired) throw error;
       if (bridgeInjected) {
-        try { await patchMessage(apiChatIdOf(room), bridgeId, bridgeOriginal, room); } catch (_) {}
+        try { await patchMessage(apiChatIdOf(room), bridgeId, bridgeRaw, room); } catch (_) {}
       }
-      if (sourceRestored) {
+      if (restoredCarrier?.restored) {
         try {
           const previousBlock = previousPending.contextBlock || buildContextBlockFromItems(activePendingItems(previousPending));
-          await patchMessage(apiChatIdOf(room), previousPending.messageId, buildInjectedMessage(sourceOriginal, previousBlock), room);
+          await patchMessage(apiChatIdOf(room), previousPending.messageId, buildInjectedMessage(restoredCarrier.originalText, previousBlock), room);
         } catch (_) {}
       }
       room.pending = previousPending;
@@ -20016,6 +20029,7 @@ ${dialogueText}`;
   }
 
   async function carrierOriginalFromServer(room, p) {
+    if (!p?.messageId) return { found:false, original:'', currentText:'' };
     const current = await fetchMessage(apiChatIdOf(room), p.messageId);
     if (!current) return { found: false, original: '', currentText: '' };
     const currentText = messageTextOf(current);
@@ -20059,7 +20073,7 @@ ${dialogueText}`;
     const sent = await patchMessage(apiChatIdOf(room), p.messageId, restoreText, room);
     const verification = await verifyCarrierClean(room, p.messageId, restoreText, undefined, sent?.observedText);
     if (!verification.clean) throw new Error('AI 원문 복원 후 서버 재검증에 실패했습니다. 복구 정보는 유지됩니다.');
-    return { restored: true, reason: 'ok' };
+    return { restored: true, reason: 'ok', originalText:restoreText };
   }
 
   function clonePendingItems(items) {
@@ -20175,7 +20189,7 @@ ${dialogueText}`;
     // 새 답변으로 carrier 이동이 실패한 복구 대기 상태에서는 이미 원문으로 복원된
     // 이전 AI 메시지에 다시 주입하지 않습니다. 편집한 항목은 pending에 보존하고
     // 같은 답변 재시도 또는 다음 AI 답변에서 새 carrier로 옮깁니다.
-    if (p.reanchorRetry) {
+    if (p.reanchorRetry || !p.messageId) {
       p.verified = false;
       savePendingBackup(room.chatId, p);
       await saveRoom(room);
@@ -21744,13 +21758,28 @@ ${dialogueText}`;
     const latestAssistant = recent.find(m => messageRoleOf(m) === 'assistant');
     if (!latestAssistant) throw new Error('컨텍스트를 붙일 AI 메시지가 없습니다.');
 
-    const targetId = messageIdOf(latestAssistant);
+    const {candidates}=managerRerollContext(recent, latestAssistant);
+    let carrier=candidates.find(message=>messageTextOf(message).trim()) || latestAssistant;
+    const selectForCarrier = message => {
+      const raw=messageTextOf(message);
+      const original=stripOurContextBlock(raw).text || raw;
+      const budget=contextBudgetForCarrier(room,original.length);
+      return {original,budget,items:snapshotSelectedItems(room,recallText,budget)};
+    };
+    let selection=selectForCarrier(carrier);
+    if (carrier!==latestAssistant) {
+      const fitted=fitItemsToCarrierLimits(room,selection.original,selection.items);
+      const block=buildContextBlockFromItems(fitted);
+      if (!block || !carrierRequestWithinLimits(room,buildInjectedMessage(selection.original,block))) {
+        carrier=latestAssistant;
+        selection=selectForCarrier(carrier);
+      }
+    }
+    const targetId = messageIdOf(carrier);
     if (!targetId) throw new Error('AI 메시지 ID를 찾지 못했습니다.');
-    const rawOriginal = messageTextOf(latestAssistant);
-    if (!rawOriginal) throw new Error('최근 AI 메시지 원문을 읽지 못했습니다.');
-    const cleanOriginal = stripOurContextBlock(rawOriginal).text || rawOriginal;
-    const initialContextBudget = contextBudgetForCarrier(room, cleanOriginal.length);
-    let items = snapshotSelectedItems(room, recallText, initialContextBudget);
+    if (!messageTextOf(carrier)) throw new Error('최근 AI 메시지 원문을 읽지 못했습니다.');
+    const {original:cleanOriginal,budget:initialContextBudget}=selection;
+    let items = selection.items;
     // 최초 주입에는 아직 pending이 없으므로, 갱신 경로와 별도로 AI 맥락 검토를 적용합니다.
     // API가 실패하면 이미 계산된 로컬 키워드 결과를 그대로 사용합니다.
     items = await rerankInitialRelatedLogItems(room, items, recallText, initialContextBudget);
@@ -21763,7 +21792,7 @@ ${dialogueText}`;
     const pending = {
       messageId: targetId,
       originalText: cleanOriginal,
-      baselineAssistantId: targetId,
+      baselineAssistantId: messageIdOf(latestAssistant),
       sessionStartedAt: Date.now(), armedAt: Date.now(), carrierArmedAt: Date.now(),
       injectedChars: contextBlock.length, originalChars: cleanOriginal.length, carrierChars: injectedText.length,
       carrierMessageBytes:requestMetrics.messageBytes, carrierPayloadBytes:requestMetrics.payloadBytes,
@@ -21842,12 +21871,14 @@ ${dialogueText}`;
     if (!p) return;
     const countTurn = options.countTurn !== false;
     const rerollMove = options.reason === 'reroll';
-    const newId = messageIdOf(latestAssistant);
-    if (!newId || newId === p.messageId) return;
+    const carrier=options.carrier || latestAssistant;
+    const latestId=messageIdOf(latestAssistant),preferredId=messageIdOf(carrier);
+    const sameCarrier=preferredId===p.messageId;
+    if (!preferredId || !latestId || (sameCarrier && (!options.carrier || latestId===p.baselineAssistantId))) return;
     await sleep(APP.reanchorDelayMs);
 
     // 이전 carrier 원문 복원
-    await restoreCarrierOnly(room, p);
+    if (!sameCarrier && p.messageId) await restoreCarrierOnly(room, p);
 
     // 일반 새 응답만 유지 횟수를 차감합니다. 리롤은 같은 USER 턴의 대체 답변이므로
     // 컨텍스트 위치만 옮기고 유지 횟수는 그대로 둡니다.
@@ -21885,6 +21916,7 @@ ${dialogueText}`;
     applyQuickItemSuppression(p);
     let active = activePendingItems(p);
     if (!active.length) {
+      if (sameCarrier) await restoreCarrierOnly(room, p);
       room.pending = null; clearPendingBackup(room.chatId); await saveRoom(room);
       if (room.chatId === state.currentChatId) {
         state.currentRoom = room;
@@ -21894,14 +21926,25 @@ ${dialogueText}`;
       return;
     }
 
-    const fresh = await fetchMessage(apiChatIdOf(room), newId) || latestAssistant;
-    if (messageRoleOf(fresh) !== 'assistant') throw new Error('새 carrier가 AI 메시지가 아니어서 자동 유지를 중단합니다.');
-    const newRaw = messageTextOf(fresh);
-    if (!newRaw) throw new Error('새 AI 응답 원문을 읽지 못해 자동 유지를 중단합니다.');
-    const stripped = stripOurContextBlock(newRaw);
-    const newOriginal = stripped.found ? stripped.text : newRaw;
-    active = fitItemsToCarrierLimits(room, newOriginal, active);
+    const fitCarrier=async message=>{
+      const id=messageIdOf(message);
+      const fresh=await fetchMessage(apiChatIdOf(room),id) || message;
+      if (messageRoleOf(fresh)!=='assistant') throw new Error('새 carrier가 AI 메시지가 아니어서 자동 유지를 중단합니다.');
+      const raw=messageTextOf(fresh);
+      if (!raw) throw new Error('새 AI 응답 원문을 읽지 못해 자동 유지를 중단합니다.');
+      const stripped=stripOurContextBlock(raw),original=stripped.found?stripped.text:raw;
+      const fitted=fitItemsToCarrierLimits(room,original,active);
+      return {id,original,fitted};
+    };
+    let target=await fitCarrier(carrier);
+    if (preferredId!==latestId) {
+      const block=buildContextBlockFromItems(target.fitted);
+      if (!block || !carrierRequestWithinLimits(room,buildInjectedMessage(target.original,block))) target=await fitCarrier(latestAssistant);
+    }
+    const {id:newId,original:newOriginal}=target;
+    active=target.fitted;
     if (!active.length) {
+      if (sameCarrier) await restoreCarrierOnly(room, p);
       room.pending = null; clearPendingBackup(room.chatId); await saveRoom(room);
       if (room.chatId === state.currentChatId) { state.currentRoom = room; notifyInjectionEnded(room, 'empty'); renderModalIfOpen(); }
       return;
@@ -21918,8 +21961,9 @@ ${dialogueText}`;
     if (nextInjected.length > maxChars || requestMetrics.payloadBytes > APP.safeCarrierPayloadBytes) {
       throw new Error(`새 AI 응답 + 숨김 컨텍스트가 주입 안전선을 넘어 이번 carrier 이동을 보류했습니다. 설정과 계속 유지 항목은 보존하며 다음 답변에서 다시 시도합니다. ${formatCount(nextInjected.length)} / ${formatCount(maxChars)}자 · 전송 요청 ${formatCount(requestMetrics.payloadBytes)} / ${formatCount(APP.safeCarrierPayloadBytes)}바이트`);
     }
+    if (sameCarrier && newId!==preferredId) await restoreCarrierOnly(room,p);
 
-    const nextPending = { ...p, messageId: newId, originalText: newOriginal, baselineAssistantId: newId,
+    const nextPending = { ...p, messageId: newId, originalText: newOriginal, baselineAssistantId: latestId,
       armedAt: Date.now(), carrierArmedAt: Date.now(), originalChars: newOriginal.length, carrierChars: nextInjected.length,
       carrierMessageBytes:requestMetrics.messageBytes, carrierPayloadBytes:requestMetrics.payloadBytes,
       verified: false, verifiedAt: null, serverChars: 0, logRecallRevision: APP.logRecallRevision, contextBlock, injectedChars: contextBlock.length, items: p.items };
@@ -21927,12 +21971,16 @@ ${dialogueText}`;
     stampVerifiedPendingSnapshot(nextPending, active, contextBlock);
     if (rerollMove) delete nextPending.reroll;
 
-    const written = await patchCarrierItems(room, newId, newOriginal, active);
+    const rememberCarrierOnFailure = error => {
+      error.reanchorMessageId=newId;
+      throw error;
+    };
+    const written = await patchCarrierItems(room, newId, newOriginal, active).catch(rememberCarrierOnFailure);
     active = written.items; contextBlock = written.snapshot.contextBlock; nextInjected = written.text;
     Object.assign(nextPending, written.snapshot);
     retainCarrierSelection(nextPending, active);
     stampVerifiedPendingSnapshot(nextPending, active, contextBlock);
-    const verification = await verifyInjectedCarrier(room, nextPending, nextInjected, undefined, written.observedText);
+    const verification = await verifyInjectedCarrier(room, nextPending, nextInjected, undefined, written.observedText).catch(rememberCarrierOnFailure);
     if (!verification.verified) {
       try {
         await restoreCarrierOnly(room, nextPending);
@@ -21940,7 +21988,7 @@ ${dialogueText}`;
         room.pending = nextPending;
         savePendingBackup(room.chatId, nextPending);
         await saveRoom(room);
-        throw new Error(`새 carrier 검증과 원문 롤백 확인에 실패했습니다. 복구 정보는 유지했습니다: ${rollbackError.message}`);
+        throw Object.assign(new Error(`새 carrier 검증과 원문 롤백 확인에 실패했습니다. 복구 정보는 유지했습니다: ${rollbackError.message}`),{reanchorMessageId:newId});
       }
       throw new Error('새 carrier 서버 검증에 실패해 새 AI 원문으로 안전 복원했습니다. 설정과 계속 유지 항목은 보존하며 자동으로 다시 시도합니다.');
     }
@@ -21986,7 +22034,7 @@ ${dialogueText}`;
       const timedOut = Date.now() - Number(reroll.startedAt || 0) >= APP.rerollRecoveryMs;
       // 재생성 도중에는 대상 답변이 잠시 사라져 임시 carrier가 최신 AI로 보일 수 있습니다.
       // 이때는 완료된 답변으로 오인해 같은 메시지에 다시 주입하지 않습니다.
-      if (String(latestAssistantId) === String(p.messageId)) {
+      if (reroll.bridgeMessageId && String(latestAssistantId) === String(reroll.bridgeMessageId)) {
         if (timedOut) {
           delete p.reroll;
           p.baselineAssistantId = p.messageId;
@@ -22000,7 +22048,9 @@ ${dialogueText}`;
 
       const latestRaw = messageTextOf(latestAssistant);
       const latestOriginal = stripOurContextBlock(latestRaw).text || latestRaw;
+      const latestTurnId=String(latestAssistant.turnId || '');
       const sourceUnchanged = String(latestAssistantId) === String(reroll.sourceMessageId)
+        && (!reroll.sourceTurnId || !latestTurnId || latestTurnId===reroll.sourceTurnId)
         && normalizeLineBreaks(latestOriginal) === normalizeLineBreaks(String(reroll.sourceOriginalText || ''));
       if (sourceUnchanged && !timedOut) return;
 
@@ -22017,7 +22067,19 @@ ${dialogueText}`;
         return;
       }
 
-      await reanchorAfterResponse(room, latestAssistant, { countTurn: false, reason: 'reroll' });
+      const {user}=managerRerollContext(recent, latestAssistant);
+      const userId=String(messageIdOf(user) || user?.turnId || '');
+      if (reroll.bridgeMessageId && p.verified && String(p.messageId)===String(reroll.bridgeMessageId) && userId===String(reroll.originUserMessageId || '')) {
+        await queuePendingCarrierOperation(room,async()=>{
+          if(room.pending!==p||p.reroll!==reroll)return;
+          p.baselineAssistantId=latestAssistantId;
+          delete p.reroll;
+          savePendingBackup(room.chatId,p);
+          try{await saveRoom(room);}
+          catch(error){p.reroll=reroll;p.baselineAssistantId=reroll.sourceMessageId;savePendingBackup(room.chatId,p);throw error;}
+          if(room.chatId===state.currentChatId){sanitizeRenderedContextSoon();renderModalIfOpen();}
+        });
+      } else await reanchorAfterResponse(room, latestAssistant, { countTurn: false, reason: 'reroll' });
       return;
     }
 
@@ -22088,14 +22150,17 @@ ${dialogueText}`;
 
     if (latestAssistantId !== p.baselineAssistantId) {
       const beforeReanchor = { ...p, items: clonePendingItems(p.items) };
+      const {candidates}=managerRerollContext(recent, latestAssistant);
+      const carrier=candidates.find(message=>messageTextOf(message).trim()) || latestAssistant;
       try {
-        await reanchorAfterResponse(room, latestAssistant, retryingSameAssistant ? { countTurn:false, reason:'recovery' } : {});
+        await reanchorAfterResponse(room, latestAssistant, retryingSameAssistant ? { carrier,countTurn:false,reason:'recovery' } : {carrier});
       } catch (e) {
         console.warn('[RP매니저] reanchor failed:', room.chatId, e);
         // 실패 시 이전/새 carrier 양쪽이 깨끗한지 확인합니다. 네트워크 오류로 확인하지 못했다면
         // pending과 이중 백업을 남겨 다음 recoveryTick 또는 수동 해제로 재시도할 수 있게 합니다.
         let cleanupConfirmed = true;
-        for (const messageId of [...new Set([beforeReanchor.messageId, latestAssistantId].filter(Boolean))]) {
+        const attemptedId=e.reanchorMessageId || (room.pending!==p ? room.pending?.messageId : '');
+        for (const messageId of [...new Set([beforeReanchor.messageId, attemptedId].filter(Boolean))]) {
           try { await restoreCarrierOnly(room, { ...beforeReanchor, messageId }); }
           catch (cleanupError) {
             cleanupConfirmed = false;
